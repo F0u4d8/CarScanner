@@ -20,11 +20,12 @@ Cable types: ELM327 compatible adapters (most cars), and KKL cables (K-line, mos
 **Open a graph…** shows a recording. `samples/` has a real 2017 drive in a Seat Leon to try it with.
 More of them: https://doi.org/10.35097/1130. The app only draws them; it doesn't look for faults in them.
 
-## Windows
+## Download
 
-GitHub builds `CarScanner.exe` after every push: open the newest **Windows app** run under Actions and download
-CarScanner-Windows. It needs no Python. The simulated car isn't included, because of its licence.
-Windows may warn that the publisher is unknown, because the app isn't signed.
+Get the Windows or Mac app from [Releases](https://github.com/F0u4d8/CarScanner/releases). It needs no Python. The simulated
+car isn't included, because of its licence. The app isn't signed, so Windows and macOS warn about it the first time.
+
+To publish a new version, update `RELEASE_NOTES.md`, then push a tag such as `v0.2.0`. GitHub builds and tests the apps first.
 
 To read a car once and save a report without the window: `CarScanner.exe --report COM3 report.txt`
 

@@ -1,0 +1,73 @@
+# Builds the apps after every push. Pushing a tag such as v0.1.0 also publishes them as a release.
+name: Apps
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, name: CarScanner-Windows, bundle: --onefile, program: dist/CarScanner.exe}
+          - {os: macos-latest, name: CarScanner-Mac-Apple-Silicon, bundle: --onedir, program: dist/CarScanner.app/Contents/MacOS/CarScanner}
+          - {os: macos-15-intel, name: CarScanner-Mac-Intel, bundle: --onedir, program: dist/CarScanner.app/Contents/MacOS/CarScanner}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      MSYS_NO_PATHCONV: 1  # keep Windows' bash from rewriting "file:." below
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      # The simulator's setup adds GITHUB_RUN_NUMBER to its version, which then doesn't match ours.
+      - run: |
+          unset GITHUB_RUN_NUMBER
+          pip install -r requirements-dev.txt pyinstaller==6.22.3
+      - run: python -m unittest -v
+      # Wi-Fi adapters need protocol_socket, which PyInstaller can't see.
+      - run: >
+          pyinstaller ${{ matrix.bundle }} --windowed --name CarScanner
+          --osx-bundle-identifier io.github.f0u4d8.carscanner
+          --add-data "codes.json.gz:." --add-data "brand_live.json.gz:."
+          --hidden-import serial.urlhandler.protocol_socket app.py
+      - run: python check_build.py ${{ matrix.program }}
+      - name: Zip it
+        run: |
+          mkdir ${{ matrix.name }}
+          cp LICENSE README.md ${{ matrix.name }}
+          if [ "$RUNNER_OS" = macOS ]; then
+            ditto dist/CarScanner.app ${{ matrix.name }}/CarScanner.app
+            ditto -c -k --keepParent ${{ matrix.name }} ${{ matrix.name }}.zip
+          else
+            cp dist/CarScanner.exe ${{ matrix.name }}
+            7z a ${{ matrix.name }}.zip ${{ matrix.name }}
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}.zip
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" files/*.zip --verify-tag --title "CarScanner ${GITHUB_REF_NAME#v}" --notes-file RELEASE_NOTES.md
