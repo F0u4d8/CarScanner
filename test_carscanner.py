@@ -1,5 +1,7 @@
 """Run: python -m unittest -v   (uses the simulator, no car needed)"""
 import csv
+import os
+import sys
 import tempfile
 import time
 import types
@@ -600,6 +602,10 @@ class SlowWire(serial.serial_for_url("socket://", do_not_open=True).__class__):
             self.write(bytes([self.sent]))
 
 
+# KKL needs millisecond timing, which GitHub's shared Macs can't keep. Run these on a real Mac before a release.
+exact_timing = unittest.skipIf(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS"), "GitHub's Macs are too jittery")
+
+
 class KklSimulated(unittest.TestCase):
     def setUp(self):
         self.process, self.address = app.start_simulator(use_kkl=True)
@@ -621,6 +627,7 @@ class KklSimulated(unittest.TestCase):
         self.assertIsNone(car.self_tests())
         self.assertTrue(all(codes is None for _, codes, _ in car.renault_modules()))
 
+    @exact_timing
     def test_fast_start(self):
         car = Car(self.address, use_kkl=True)
         self.addCleanup(car.close)
@@ -631,6 +638,7 @@ class KklSimulated(unittest.TestCase):
                 car._obd._exchange(raw)
         self.assertEqual(len(car.stored_codes()), 2)
 
+    @exact_timing
     def test_slow_start(self):
         wires = []
 
