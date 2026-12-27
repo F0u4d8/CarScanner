@@ -3,3 +3,6 @@ __pycache__/
 *.log
 report-*.txt
 recording-*.csv
+build/
+dist/
+*.spec

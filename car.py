@@ -52,7 +52,7 @@ MORE = [
     ("Warm-ups since codes cleared", C.WARMUPS_SINCE_DTC_CLEAR, ""),
 ]
 SENSORS = [row[:3] for row in LIVE] + MORE
-# Standard sensors python-OBD doesn't decode, or that carCheck didn't show before.
+# Standard sensors python-OBD doesn't decode, or that CarScanner didn't show before.
 EXTRA = [row for row in brand_live.STANDARD if int(row["ask"][2:], 16) not in {c[1].pid for c in SENSORS}]
 
 

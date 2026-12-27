@@ -1,4 +1,4 @@
-# carCheck
+# CarScanner
 
 Reads engine fault codes, freeze frames, emissions readiness,
 self-test results and live data from OBD-II cars, and records live data to a CSV file
@@ -20,6 +20,14 @@ Cable types: ELM327 compatible adapters (most cars), and KKL cables (K-line, mos
 **Open a graph…** shows a recording. `samples/` has a real 2017 drive in a Seat Leon to try it with.
 More of them: https://doi.org/10.35097/1130. The app only draws them; it doesn't look for faults in them.
 
+## Windows
+
+GitHub builds `CarScanner.exe` after every push: open the newest **Windows app** run under Actions and download
+CarScanner-Windows. It needs no Python. The simulated car isn't included, because of its licence.
+Windows may warn that the publisher is unknown, because the app isn't signed.
+
+To read a car once and save a report without the window: `CarScanner.exe --report COM3 report.txt`
+
 ## Test
 
     .venv/bin/python -m unittest -v
@@ -38,7 +46,7 @@ More of them: https://doi.org/10.35097/1130. The app only draws them; it doesn't
 
 ## Licences
 
-carCheck's own code is GPL-2.0-only (see `LICENSE`), like python-OBD, which it uses. The data files keep their own licences:
+CarScanner's own code is GPL-2.0-only (see `LICENSE`), like python-OBD, which it uses. The data files keep their own licences:
 
 Code meanings come from [OBDex](https://github.com/foerbsnavi/OBDex) (CC0). `build_codes.py` updates them.
 Extra sensors and live data by make: vehicle signal definitions adapted from the [OBDb](https://github.com/OBDb), by OBDb

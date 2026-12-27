@@ -1,4 +1,4 @@
-"""Graphs of a recording: one strip per reading, each with its own scale. Opens carCheck and KIT CSV files."""
+"""Graphs of a recording: one strip per reading, each with its own scale. Opens CarScanner and KIT CSV files."""
 import bisect
 import csv
 import re
@@ -77,7 +77,7 @@ class GraphWindow(tk.Toplevel):
     def __init__(self, parent, path):
         self.simulated, self.series = load(path)  # first, so a bad file opens no window
         super().__init__(parent)
-        self.title(f"carCheck: {Path(path).name}")
+        self.title(f"CarScanner: {Path(path).name}")
         self.end = max(p[-1][0] for p in self.series.values()) or 1
         note = "SIMULATED CAR, not real results. " if self.simulated else ""
         ttk.Label(self, padding=(12, 8), text=f"{note}{Path(path).name}, {clock_text(self.end)} long. "

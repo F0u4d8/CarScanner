@@ -1,4 +1,4 @@
-"""carCheck: read fault codes and live data from a car. Read-only."""
+"""CarScanner: read fault codes and live data from a car. Read-only."""
 import csv
 import itertools
 import queue
@@ -21,6 +21,8 @@ from meanings import details
 from renault import LISTED
 
 SIMULATOR = "Simulated car"
+# The packaged app has no simulated car: the simulator's licence doesn't allow bundling it.
+SIMULATORS = [] if getattr(sys, "frozen", False) else [SIMULATOR]
 UNITS = {name: unit for name, _, unit in SENSORS} | {
     name: brand_live.UNITS.get(s.get("unit"), "") for name, s in EXTRA_SIGNALS.items()}
 MAC_PORTS = ("/dev/cu.Bluetooth-Incoming-Port", "/dev/cu.debug-console")  # never a car adapter
@@ -156,7 +158,7 @@ def explanations(info, modules):
 
 def report_text(info, live, modules=None, tests=None, brand=None):
     light = {True: "ON", False: "off", None: "unknown"}[info["light"]]
-    lines = ["carCheck report"]
+    lines = ["CarScanner report"]
     if info["simulated"]:
         lines.append("*** SIMULATED CAR - NOT REAL RESULTS ***")
     lines += [
@@ -273,7 +275,7 @@ class Worker(threading.Thread):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("carCheck")
+        self.title("CarScanner")
         self.messages = queue.Queue()
         self.worker = self.info = self.modules = self.tests = self.recording = None
         self.brand = None  # (model and module, {row id: (name, value, check)}) for the report
@@ -289,7 +291,7 @@ class App(tk.Tk):
         ttk.Label(top, text="Connection").pack(side="left")
         # Editable, so a Wi-Fi adapter can be typed in: socket://192.168.0.10:35000
         self.port = ttk.Combobox(top, width=26, postcommand=self.list_ports)
-        self.port.set(SIMULATOR)
+        self.port.set((SIMULATORS or adapter_ports() or [""])[0])
         self.port.pack(side="left", padx=8)
         self.connect_button = ttk.Button(top, text="Connect", width=len("Disconnect"), command=self.toggle)
         self.connect_button.pack(side="left")
@@ -492,7 +494,7 @@ class App(tk.Tk):
             self.explain(table)
 
     def list_ports(self):
-        self.port["values"] = [SIMULATOR, *adapter_ports()]
+        self.port["values"] = [*SIMULATORS, *adapter_ports()]
 
     def toggle(self):
         if self.worker:
@@ -502,6 +504,7 @@ class App(tk.Tk):
             return
         port = self.port.get().strip()
         if not port:
+            self.status["text"] = "Plug in the adapter, then choose it under Connection."
             return
         self.info = self.modules = self.tests = self.brand = None
         self.live = {}
@@ -674,5 +677,23 @@ class App(tk.Tk):
         self.destroy()
 
 
+def save_report(port, path):
+    """Read the car once and save a report, without the window."""
+    out, found = queue.Queue(), {}
+    worker = Worker(port, False, out)
+    worker.start()
+    while "tests" not in found:
+        _, kind, data = out.get()
+        if kind == "closed":
+            sys.exit(data)
+        found[kind] = data
+    worker.stop.set()
+    worker.join()
+    Path(path).write_text(report_text(found["info"], {}, tests=found["tests"]), encoding="utf-8")
+
+
 if __name__ == "__main__":
-    App().mainloop()
+    if sys.argv[1:2] == ["--report"] and len(sys.argv) == 4:
+        save_report(*sys.argv[2:])
+    else:
+        App().mainloop()

@@ -15,7 +15,7 @@ elm.elm.setup_logging = lambda: None  # otherwise it writes elm.log wherever you
 
 def reply(request, data):
     size = f"{len(bytes.fromhex(data)):02X}"
-    return {"Request": f"^{request}" + obd_message.ELM_FOOTER, "Descr": "carCheck", "Priority": 1,
+    return {"Request": f"^{request}" + obd_message.ELM_FOOTER, "Descr": "CarScanner", "Priority": 1,
             "Response": obd_message.HD("7E8") + obd_message.SZ(size) + obd_message.DT(data)}
 
 
@@ -29,7 +29,7 @@ FREEZE = {
 
 
 def module_reply(address, request, line):
-    return {"Request": f"^{request}$", "Descr": "carCheck", "Priority": 1, "Header": address,
+    return {"Request": f"^{request}$", "Descr": "CarScanner", "Priority": 1, "Header": address,
             "Response": "".join(obd_message.ST(part) for part in line.split("|"))}
 
 

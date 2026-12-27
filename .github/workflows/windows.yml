@@ -1,0 +1,30 @@
+name: Windows app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements-dev.txt pyinstaller==6.22.3
+      - run: python -m unittest -v
+      # Wi-Fi adapters need protocol_socket, which PyInstaller can't see.
+      - run: >
+          pyinstaller --onefile --windowed --name CarScanner
+          --add-data "codes.json.gz:." --add-data "brand_live.json.gz:."
+          --hidden-import serial.urlhandler.protocol_socket app.py
+      - run: python check_build.py dist/CarScanner.exe
+      - run: Copy-Item LICENSE, README.md dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: CarScanner-Windows
+          path: dist
+          if-no-files-found: error
