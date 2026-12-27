@@ -1,0 +1,682 @@
+"""Run: python -m unittest -v   (uses the simulator, no car needed)"""
+import csv
+import tempfile
+import time
+import types
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+import obd
+import serial
+from obd import OBDStatus
+
+import app
+import brand_live
+import graph
+import kkl
+import meanings
+import renault
+import selftest
+import vin
+from car import ALLOWED, EXTRA, MAX_FAILURES, SENSORS, Car, CarError
+
+
+def fake_car(*replies):
+    """A Car whose adapter returns these message payloads (hex) to every request."""
+    car = Car.__new__(Car)
+    car._failures = 0
+    messages = [types.SimpleNamespace(data=bytearray.fromhex(r)) for r in replies]
+    car._obd = types.SimpleNamespace(
+        query=lambda cmd, force: types.SimpleNamespace(messages=messages, value=None),
+        status=lambda: OBDStatus.CAR_CONNECTED, supports=lambda cmd: True,
+        protocol_id=lambda: "6")
+    return car
+
+
+class Decoding(unittest.TestCase):
+    def test_no_answer_is_not_no_faults(self):
+        self.assertIsNone(fake_car("").stored_codes())      # NO DATA
+        self.assertIsNone(fake_car("7F0322").stored_codes())  # car refused
+        self.assertEqual(fake_car("4300").stored_codes(), [])  # really no faults
+        self.assertIn("did not answer", app.codes_text(None)[0])
+
+    def test_codes_from_two_computers(self):
+        codes = fake_car("43010133", "43010700", "").stored_codes()
+        self.assertEqual([c for c, _ in codes], ["P0133", "P0700"])
+
+    def test_vin_keeps_its_first_and_last_digits(self):
+        vin = "1HGCM82633A004012"
+        self.assertEqual(fake_car("490201" + vin.encode().hex()).vin(), vin)
+
+    def test_gives_up_when_car_goes_silent(self):
+        car = fake_car("")
+        with self.assertRaises(CarError):
+            for _ in range(MAX_FAILURES):
+                car.stored_codes()
+
+    def test_only_reads_are_allowed(self):
+        for raw in ALLOWED:
+            self.assertIn(raw[:2], {b"01", b"02", b"03", b"06", b"07", b"09", b"0A", b"17", b"19"}, raw)
+
+    def test_every_sensor_value(self):
+        """Expected values worked out by hand from the SAE J1979 formulas."""
+        expected = {
+            "0104": ("80", 50.2), "0105": ("7B", 83), "0106": ("88", 6.25), "0107": ("78", -6.25),
+            "0108": ("88", 6.25), "0109": ("78", -6.25), "010A": ("64", 300), "010B": ("26", 38),
+            "010C": ("1AF8", 1726), "010D": ("32", 50), "010E": ("94", 10), "010F": ("44", 28),
+            "0110": ("181F", 61.75), "0111": ("33", 20), "0114": ("5AFF", 0.45), "0115": ("5AFF", 0.45),
+            "011F": ("0075", 117), "0121": ("0032", 50), "0123": ("1A0E", 66700), "012C": ("80", 50.2),
+            "012F": ("80", 50.2), "0130": ("05", 5), "0131": ("0032", 50), "0133": ("61", 97),
+            "013C": ("1194", 410), "0142": ("394B", 14.667), "0146": ("43", 27), "0149": ("33", 20),
+            "015C": ("82", 90), "015E": ("0064", 5),
+        }
+        self.assertEqual(set(expected), {row[1].command.decode() for row in SENSORS})
+        for name, cmd, _ in SENSORS:
+            data, value = expected[cmd.command.decode()]
+            reply = "41" + cmd.command.decode()[2:] + data
+            self.assertAlmostEqual(fake_car(reply).read(cmd), value, 1, name)
+            self.assertIsNone(fake_car("").read(cmd), name)
+            self.assertIsNone(fake_car("41FF" + data).read(cmd), name)  # answer to something else
+
+    def test_readiness(self):
+        self.assertEqual(fake_car("").status(), (None, None))
+        light, tests = fake_car("4101000711" + "10").status()  # petrol
+        self.assertFalse(light)
+        self.assertEqual(dict(tests), {
+            "Misfire": True, "Fuel system": True, "Components": True, "Catalyst": True,
+            "A/C or petrol particulate filter": False})
+        light, tests = fake_car("4101814F42" + "40").status()  # diesel
+        self.assertTrue(light)
+        self.assertEqual(dict(tests), {
+            "Misfire": True, "Fuel system": True, "Components": False,
+            "NOx / SCR": True, "Particulate filter": False})
+
+    def test_no_freeze_frame(self):
+        self.assertIsNone(fake_car("").freeze_frame())
+        self.assertIsNone(fake_car("7F0212").freeze_frame())
+        self.assertEqual(fake_car("4202000000").freeze_frame(), {})
+
+    def test_permanent_codes(self):
+        self.assertIsNone(fake_car("").permanent_codes())
+        self.assertIsNone(fake_car("7F0A11").permanent_codes())
+        self.assertEqual(fake_car("4A00").permanent_codes(), [])
+        self.assertEqual(fake_car("4A010301").permanent_codes()[0][0], "P0301")
+
+    def test_optional_silence_does_not_disconnect(self):
+        car = fake_car("")
+        for _ in range(MAX_FAILURES * 2):
+            car.permanent_codes()
+
+    def test_self_test_results(self):
+        def one(hex_):
+            return selftest.decode(bytes.fromhex("46" + hex_))[0]
+        # 0x290 = 656 and 0x2D0 = 720, times 0.000305
+        self.assertEqual(one("21A986029002D07FFF"), ("Maker's test A9", "0.2001", "0.2196 to any", "OUTSIDE LIMITS"))
+        self.assertEqual(one("A20C24002A0000FFFF")[1:], ("42", "none", "No limit set"))
+        self.assertEqual(one("01070B012C00000190")[1:], ("0.3 V", "any to 0.4 V", "Within limits"))
+        self.assertEqual(one("01070B0190012C0190")[3], "Within limits")   # exactly on the limit
+        self.assertEqual(one("01070B0191012C0190")[3], "OUTSIDE LIMITS")
+        self.assertEqual(one("01818BFFF6FFEC0000")[1:], ("-0.01 V", "-0.02 V to 0 V", "Within limits"))  # negative
+        self.assertEqual(one("01070B000000000000")[3], "Not run yet")
+        self.assertIn("unit 7E unknown", one("01077E000500000009")[1])      # never dropped
+        for damaged in ("", "01", "01070B012C0000", "01070B012C0000019002070B012C00000190"):
+            self.assertIsNone(selftest.decode(bytes.fromhex("46" + damaged)), damaged)
+
+    def test_silent_self_tests_are_reported(self):
+        car = fake_car("")
+        car._obd.protocol_id = lambda: "6"
+        rows = car.self_tests()
+        self.assertEqual(len(rows), 4)  # three tries, then it stops
+        self.assertTrue(all("NOT READ" in row[-1] for row in rows))
+
+
+class Meanings(unittest.TestCase):
+    def test_known_codes(self):
+        self.assertEqual(meanings.title("P0301"), "Cylinder 1 Misfire Detected")
+        self.assertEqual(meanings.lookup("C0035-13"), meanings.lookup("C0035"))
+        text = meanings.details("P0301")
+        self.assertIn("Common causes, likeliest first: Ignition coil", text)
+        self.assertIn("What you may notice: Check engine light", text)
+
+    def test_every_entry_can_be_shown(self):
+        self.assertGreater(len(meanings._codes()), 9500)
+        for code in meanings._codes():
+            self.assertRegex(code, r"^[PCBU][0-3][0-9A-F]{3}$")
+            self.assertFalse(meanings.MAKER.match(code), code)
+            self.assertTrue(meanings.title(code).strip())
+            self.assertNotIn("None", meanings.details(code).split(":")[0])
+
+    def test_unknown_codes_are_not_guessed(self):
+        for code in ("P1234", "P3000", "B1001", "C1234-13", "U2100"):
+            self.assertEqual(meanings.title(code), "Maker-specific code, no public meaning")
+        self.assertEqual(meanings.title("B3000"), "No description available")
+
+    def test_older_modules_only_say_possibly(self):
+        message = bytes.fromhex("57 02 40 35 4F 90 01 4F")
+        self.assertEqual([row[2] for row in renault.decode(message)], [
+            "Possibly: " + meanings.title("C0035"), "Maker-specific code, no public meaning"])
+        self.assertIn("possibly", meanings.details("C0035", certain=False))
+
+
+    def test_risky_repairs_are_left_to_professionals(self):
+        for code in ("C0035", "B0001", "P0A1F"):
+            if meanings.lookup(code):
+                self.assertIn("professional", meanings.details(code))
+                self.assertNotIn("easy", meanings.details(code).split("\n")[-1])
+        self.assertIn("Repair: usually", meanings.details("P0301"))
+        self.assertIn("Related codes: P0", meanings.details("P0301"))
+
+
+class ExtraSensors(unittest.TestCase):
+    def signal(self, ask, name):
+        return next(s for r in EXTRA if r["ask"] == ask for s in r["signals"] if s["name"] == name)
+
+    def test_values(self):
+        """Expected values worked out by hand from the SAE J1979 formulas."""
+        for ask, name, data, expected in (
+                ("0162", "Actual engine torque", "9B", 30), ("0163", "Engine reference torque", "00FA", 250),
+                ("0144", "Commanded equivalence ratio", "8000", 1), ("015D", "Fuel injection timing", "6900", 0),
+                ("01A6", "Odometer", "0012D687", 123456.7),
+                ("0170", "Boost pressure sensor A", "0312C0128000000000", 148),
+                ("0178", "Exhaust gas temperature bank 1, sensor 1", "010F3C000000000000", 350)):
+            self.assertAlmostEqual(brand_live.decode(self.signal(ask, name), bytes.fromhex(data)), expected, 1, name)
+
+    def test_formulas_fit_their_own_limits(self):
+        """Catches typing mistakes in the data, such as the one fixed in build_brands.py."""
+        for row in EXTRA:
+            for s in row["signals"]:
+                if "map" in s or s["len"] < 8 or row["ask"] in ("0132", "0154", "01A5", "01D7"):  # checked by hand
+                    continue
+                step, bits = s.get("mul", 1) / s.get("div", 1), s["len"] - bool(s.get("sign"))
+                top = ((1 << bits) - 1) * step + s.get("add", 0)
+                self.assertAlmostEqual(top, s["max"], delta=max(2 * step, 0.02 * (s["max"] - s.get("min", 0))),
+                                       msg=(row["ask"], s["name"]))
+
+
+class Vins(unittest.TestCase):
+    def test_describe(self):
+        self.assertIn("Dacia, Romania", vin.describe("UU1TESTCAR0000001"))
+        self.assertIn("Germany, model year possibly 2006", vin.describe("WVWZZZ1KZ6W000001"))
+        for unreadable in (None, "", "x"):
+            self.assertEqual(vin.describe(unreadable), "")
+
+    def test_matches(self):
+        for number, make in (("UU1TESTCAR0000001", "Renault"), ("WVWZZZ1KZ6W000001", "Volkswagen"),
+                             ("TMBJJ7NE0G0000001", "Skoda"), ("KMHD35LE0EU123456", "Hyundai"),
+                             ("VF7LCYHZPFS123456", "Citroën")):
+            self.assertTrue(vin.matches(number, make), make)
+            self.assertFalse(vin.matches(number, "Ford"))
+        for make in brand_live.makes():
+            self.assertFalse(vin.matches(None, make))
+            self.assertFalse(vin.matches("x", make))
+
+
+class Graphs(unittest.TestCase):
+    def load(self, text):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "drive.csv")
+            path.write_text(text, encoding="utf-8")
+            return graph.load(path)
+
+    def test_own_recording(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "drive.csv")
+            recording = app.Recording(path, ["Coolant", "Fuel system 1 status"], simulated=True)
+            now = datetime(2026, 1, 2, 23, 59, 59)
+            for i, value in enumerate((83.0, None, 85.0)):
+                recording.add(now + timedelta(seconds=i), {"Coolant": value, "Fuel system 1 status": "Closed loop"})
+            recording.close()
+            simulated, series = graph.load(path)
+        self.assertTrue(simulated)
+        self.assertEqual(series, {"Coolant (°C)": [(0, 83), (2, 85)]})  # gaps stay gaps, words are left out
+
+    def test_other_recordings(self):
+        simulated, series = self.load("Time,Speed [km/h],\n23:59:59.500,1,\n00:00:00.500,2,\nbroken\n")
+        self.assertFalse(simulated)
+        self.assertEqual(series, {"Speed (km/h)": [(0, 1), (1, 2)]})
+
+    def test_real_drive(self):
+        path = next(Path(__file__).with_name("samples").glob("*.csv"))
+        simulated, series = graph.load(path)
+        self.assertFalse(simulated)
+        self.assertEqual(len(series), 10)
+        self.assertIn("Engine Coolant Temperature (°C)", series)
+        self.assertGreater(max(v for _, v in series["Vehicle Speed Sensor (km/h)"]), 50)
+
+    def test_not_a_recording(self):
+        for text in ("", "a,b\n1,2\n", "Time,Speed\n", "Time,Speed\n10:00:00,fast\n10:00:01,slow\n"):
+            with self.assertRaises(ValueError):
+                self.load(text)
+
+    def test_thinning_keeps_peaks(self):
+        points = [(i, 0) for i in range(10000)]
+        points[4321] = (4321, 9)
+        thinned = graph.thin(points, 100)
+        self.assertLess(len(thinned), 500)
+        self.assertIn((4321, 9), thinned)
+
+
+class Ports(unittest.TestCase):
+    def test_built_in_mac_ports_are_hidden(self):
+        found = [types.SimpleNamespace(device=d) for d in (*app.MAC_PORTS, "/dev/cu.usbserial-110")]
+        with mock.patch.object(app.list_ports, "comports", return_value=found):
+            self.assertEqual(app.adapter_ports(), ["/dev/cu.usbserial-110"])
+
+
+class Recordings(unittest.TestCase):
+    def test_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "drive.csv")
+            recording = app.Recording(path, ["Coolant", "Fuel level"], simulated=True)
+            now = datetime(2026, 1, 2, 3, 4, 5, 60000)
+            recording.add(now, {"Coolant": 83.0, "Fuel level": 50.196})
+            recording.add(now + timedelta(seconds=1.5), {"Coolant": None})
+            # readable before it's closed, so a crash doesn't lose it
+            rows = list(csv.reader(path.open(encoding="utf-8-sig", newline="")))
+            recording.close()
+        self.assertEqual(rows, [
+            ["Source", "Time", "Seconds", "Coolant (°C)", "Fuel level (%)"],
+            ["SIMULATED", "2026-01-02 03:04:05.060", "0.0", "83.0", "50.196"],
+            ["SIMULATED", "2026-01-02 03:04:06.560", "1.5", "", ""]])
+
+
+class RenaultModules(unittest.TestCase):
+    def read(self, *replies):
+        """Read a module that gives these replies in turn."""
+        replies = iter(replies)
+        return renault.read_module(lambda request: next(replies), "760", wait=lambda s: None)
+
+    def test_newer_module(self):
+        codes, _ = self.read(["760 10 0B 59 02 AF 40 35 13", "760 21 2F 40 40 12 28 00 00"])
+        self.assertEqual([c[:2] for c in codes], [
+            ("C0035-13", "Present now"), ("C0040-12", "Stored, not present now")])
+        self.assertIn("open circuit", codes[0][2])
+
+    def test_older_module(self):
+        codes, _ = self.read(["760 03 7F 19 11"], ["760 05 57 01 90 01 4F"])
+        self.assertEqual(codes[0][:2], ("B1001", "Listed (status 4F)"))
+
+    def test_no_codes(self):
+        self.assertEqual(self.read(["760 03 59 02 AF"])[0], [])
+        self.assertEqual(self.read(["760 03 7F 19 11"], ["760 02 57 00"])[0], [])
+
+    def test_module_asks_for_time(self):
+        self.assertEqual(self.read(["760 03 7F 19 78"], ["760 03 59 02 AF"])[0], [])
+        self.assertEqual(self.read(["760 03 7F 19 78", "760 03 59 02 AF"])[0], [])
+
+    def test_failures_are_never_no_codes(self):
+        first = "760 10 0B 59 02 AF 40 35 13"
+        for replies in (
+            [["NO DATA"], ["NO DATA"]],
+            [[], []],
+            [["760 03 7F 19 11"], ["760 03 7F 17 22"]],     # refused both
+            [["760 03 7F 19 78"]] * 6,                       # busy forever
+            [["CAN ERROR"]],
+            [[first]],                                       # second frame lost
+            [[first, "760 22 2F 40 40 12 28 00 00"]],        # wrong order
+            [["760 05 59 02 AF 40 35"]],                     # half a code
+            [["760 03 7F 19 11"], ["760 03 57 02 90"]],      # count doesn't match
+            [["7E8 03 59 02 AF"]],                           # someone else's answer
+        ):
+            codes, note = self.read(*replies)
+            self.assertIsNone(codes, replies)
+            self.assertIn(renault.NOT_CLEAR, note)
+
+    def test_long_reply(self):
+        body = bytes([0x59, 2, 0xAF]) + bytes([0x40, 0x35, 0x13, 0x08]) * 40
+        frames = [bytes([0x10 | len(body) >> 8, len(body) & 0xFF]) + body[:6]]
+        for n, i in enumerate(range(6, len(body), 7), 1):
+            frames.append(bytes([0x20 | n & 15]) + body[i:i + 7])
+        self.assertEqual(len(self.read(["760" + f.hex() for f in frames])[0]), 40)
+
+    def test_not_asked_while_moving(self):
+        for reply in ("410D05", ""):  # moving, speed unknown
+            car = fake_car(reply)
+            car._obd.protocol_id = lambda: "6"
+            car._send = lambda raw: self.fail("must not send")
+            self.assertTrue(all(codes is None for _, codes, _ in car.renault_modules()))
+
+    def test_vin(self):
+        self.assertTrue(renault.looks_renault("UU1TESTCAR0000001"))
+        self.assertFalse(renault.looks_renault("WP0ZZZ99ZTS390000"))
+        self.assertFalse(renault.looks_renault(None))
+
+
+def find_row(make, model, tx, ask):
+    return next(r for r in brand_live.requests(make, model) if (r["tx"], r["ask"]) == (tx, ask))
+
+
+class BrandLive(unittest.TestCase):
+    def test_real_car_answers(self):
+        # Recorded by OBDb volunteers. Values are theirs.
+        speed = find_row("Dacia", "Sandero", "740", "224B01")["signals"][0]
+        self.assertAlmostEqual(brand_live.decode(speed, bytes.fromhex("03C8")), 9.68)
+        coolant = find_row("Dacia", "Duster", "7E0", "222001")["signals"][0]
+        self.assertAlmostEqual(brand_live.decode(coolant, bytes.fromhex("0BC5")), 28.3)
+
+    def test_bits(self):
+        decode, data = brand_live.decode, bytes.fromhex("12F0")
+        self.assertEqual(decode({"bix": 4, "len": 4, "max": 15}, data), 2)
+        self.assertEqual(decode({"bix": 8, "len": 8, "max": 0, "min": -128, "sign": True}, data), -16)
+        self.assertEqual(decode({"len": 16, "max": 65535, "blsb": True}, data), 0xF012)
+        self.assertEqual(decode({"len": 8, "map": {"18": {"value": "ECO"}}}, data), "ECO")
+
+    def test_nonsense_is_not_shown(self):
+        decode = brand_live.decode
+        self.assertIsNone(decode({"len": 16, "max": 100}, b"\x01"))      # too short
+        self.assertIsNone(decode({"len": 8, "max": 100}, b"\xff"))       # out of range
+        self.assertIsNone(decode({"len": 8, "max": 255, "nullmax": 255}, b"\xff"))
+        self.assertIsNone(decode({"len": 8, "map": {"1": "A"}}, b"\x02"))
+        self.assertEqual(brand_live.text({}, None), "—")
+
+    def test_doubtful_scale_is_marked(self):
+        for make, model, ask, tx, doubtful in (
+                ("Dacia", "Sandero", "224B01", "740", True), ("Renault", "Clio", "224B01", "740", True),
+                ("Dacia", "Sandero", "222001", "7E0", False)):
+            row = find_row(make, model, tx, ask)
+            self.assertEqual("Doubtful" in brand_live.trust(row, row["signals"][0]), doubtful)
+
+    def test_only_reads(self):
+        for request in brand_live.READS:
+            self.assertRegex(request, rb"^(21[0-9A-F]{2}|22[0-9A-F]{4})$")
+        for command in brand_live.ADAPTER_COMMANDS:
+            self.assertRegex(command, rb"^AT")
+
+    def test_every_model_can_be_chosen(self):
+        self.assertEqual(len(brand_live.makes()), 14)
+        for make in brand_live.makes():
+            for model in brand_live.models(make):
+                modules, rows = brand_live.modules(make, model), brand_live.requests(make, model)
+                self.assertTrue(modules, model)
+                self.assertEqual(set(modules.values()), {r["tx"] for r in rows})
+                self.assertNotIn("7DF", modules.values())  # that would ask every module at once
+                for tx in modules.values():  # one module, one reply address
+                    self.assertEqual(len({r["rx"] for r in rows if r["tx"] == tx}), 1, (make, model, tx))
+
+    def run_watch(self, reply, steps=1):
+        watch, asked = brand_live.Watch("Dacia", "Sandero", "740"), []
+
+        def send(raw):
+            asked.append(raw)
+            return reply(raw)
+        return watch, asked, [watch.step(send, 60) for _ in range(steps)]
+
+    def test_refused_readings_are_dropped(self):
+        def reply(raw):
+            return ["760 05 62 4B 01 03 C8"] if raw == b"224B01" else ["760 03 7F 22 31"]
+        watch, asked, results = self.run_watch(reply, 3)
+        self.assertEqual(len(asked), watch.total + 2)
+        self.assertEqual([len(r) for r in results], [1, 1, 1])
+
+    def test_silent_module_is_left_alone(self):
+        watch, asked, _ = self.run_watch(lambda raw: ["NO DATA"], 3)
+        self.assertEqual(len(asked), 5)
+        self.assertIn("No answer", watch.status())
+
+    def test_lost_reading_is_blanked(self):
+        watch, _, _ = self.run_watch(
+            lambda raw: ["760 05 62 4B 01 03 C8"] if raw == b"224B01" else ["760 03 7F 22 31"])
+        for lost in (["NO DATA"], ["760 03 7F 22 22"], ["760 05 62 4B 02 03 C8"]):
+            self.assertEqual(watch.step(lambda raw: lost, 60)[0][1], [None])
+
+    def test_modules_not_asked_while_moving(self):
+        for speed in ("410D05", ""):
+            car = fake_car(speed)
+            car._obd.protocol_id = lambda: "6"
+            car._send = lambda raw: self.fail("must not send")
+            problem, results = car.watch(brand_live.Watch("Dacia", "Sandero", "740"))
+            self.assertTrue(problem)
+            self.assertEqual(results, [])
+
+
+class Simulated(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.process, address = app.start_simulator()
+        cls.addClassCleanup(app.stop_simulator, cls.process)
+        cls.car = Car(address)
+        cls.addClassCleanup(cls.car.close)
+
+    def test_brand_live(self):
+        for tx, ask, expected in (("740", "22012F", 12.6), ("7E0", "222001", 84.0)):
+            watch, seen = brand_live.Watch("Dacia", "Sandero", tx), {}
+            for _ in range(200):
+                problem, results = self.car.watch(watch)
+                self.assertIsNone(problem)
+                seen.update({row["ask"]: values for row, values in results})
+                if not watch.todo:
+                    break
+            self.assertAlmostEqual(seen[ask][0], expected, places=1)
+            self.assertIn("work on this car", watch.status())
+        self.assertEqual(self.car.read(obd.commands.SPEED), 0)  # the adapter is back to normal
+
+    def test_reads_car(self):
+        self.assertEqual([c for c, _ in self.car.stored_codes()], ["P0133", "P0301"])
+        self.assertEqual([c for c, _ in self.car.pending_codes()], ["P0420"])
+        light, tests = self.car.status()
+        self.assertTrue(light)
+        self.assertEqual([name for name, done in tests if not done], ["Catalyst"])
+        self.assertEqual(self.car.vin(), "UU1TESTCAR0000001")
+        self.assertEqual(len(self.car.live), 8)
+        self.assertGreater(len(self.car.more), 8)
+        for name, cmd, *_ in self.car.live + self.car.more:
+            self.assertIsNotNone(self.car.read(cmd), name)
+
+    def test_extra_sensors(self):
+        found = {}
+        for command, signals in self.car.extra:
+            found.update(self.car.read_extra(command, signals))
+        for name, expected in {
+                "Actual engine torque": 30, "Engine reference torque": 250, "Boost pressure sensor A": 148,
+                "Exhaust gas temperature bank 1, sensor 1": 350, "Odometer": 123456.7}.items():
+            self.assertAlmostEqual(found[name], expected, 1, name)
+        # The car says it doesn't have these, so they must not appear as zero.
+        self.assertNotIn("Boost pressure sensor B", found)
+        self.assertNotIn("Exhaust gas temperature bank 1, sensor 2", found)
+
+    def test_another_make(self):
+        watch, seen = brand_live.Watch("Volkswagen", "Golf", "713"), {}
+        for _ in range(200):
+            problem, results = self.car.watch(watch)
+            self.assertIsNone(problem)
+            seen.update({row["ask"]: values for row, values in results})
+            if not watch.todo:
+                break
+        self.assertEqual(seen["221800"][0], 0)
+        self.assertEqual(self.car.read(obd.commands.SPEED), 0)
+
+    def test_permanent_and_self_tests(self):
+        self.assertEqual([c for c, _ in self.car.permanent_codes()], ["P0301"])
+        rows = self.car.self_tests()
+        self.assertFalse([r for r in rows if "NOT READ" in r[-1]])
+        self.assertEqual([r[0] for r in rows if r[-1] == "OUTSIDE LIMITS"], ["Catalyst Monitor Bank 1"])
+        self.assertIn("42", [r[2] for r in rows if r[0] == "Misfire Cylinder 1 Data"])
+
+    def test_freeze_frame(self):
+        freeze = self.car.freeze_frame()
+        self.assertEqual(freeze["code"][0], "P0301")
+        self.assertEqual({name: round(value, 1) for name, value, _ in freeze["values"]}, {
+            "Engine load": 50.2, "Coolant": 83, "Short fuel trim": 6.2, "Long fuel trim": -6.2,
+            "Intake pressure": 38, "Engine speed": 1726, "Vehicle speed": 50, "Fuel level": 50.2})
+
+    def test_renault_modules_then_engine_still_works(self):
+        abs_, airbag = self.car.renault_modules()
+        self.assertEqual([c[0] for c in abs_[1]], ["C0035-13", "C0040-12"])
+        self.assertEqual([c[0] for c in airbag[1]], ["B1001"])
+        self.test_reads_car()
+        self.test_freeze_frame()
+
+    def test_writes_to_modules_are_blocked(self):
+        for raw in (b"14FFFFFF", b"14FF00", b"1003", b"10C0", b"1101", b"2E0100", b"31010000",
+                    b"3B0100", b"2F0100", b"04", b"2701", b"3E00", b"1081", b"22F190", b"ATSH7FF", b"ATSH123", b"ATMA"):
+            with self.assertRaises(PermissionError):
+                self.car._send(raw)
+
+    def test_clearing_codes_is_blocked(self):
+        with self.assertRaises(PermissionError):
+            self.car._obd.query(obd.commands.CLEAR_DTC, force=True)
+        self.assertEqual(len(self.car.stored_codes()), 2)
+
+
+def framed(*parts):
+    """Hex messages with their checksums added."""
+    out = b""
+    for part in parts:
+        raw = bytes.fromhex(part)
+        out += raw + bytes([sum(raw) & 0xFF])
+    return out
+
+
+class KklDecoding(unittest.TestCase):
+    def test_splits_messages(self):
+        kwp = framed("87F11043013303010000", "87F11143070000000000")
+        self.assertEqual([s for s, _ in kkl.split(kwp, True)], [0x10, 0x11])
+        iso = framed("486B1043013303010000", "486B1043042000000000")
+        self.assertEqual([b.hex() for _, b in kkl.split(iso, False)], ["43013303010000", "43042000000000"])
+        self.assertEqual(kkl.split(framed("80F110064100BE3FA813"), True)[0][1].hex(), "4100be3fa813")
+        self.assertEqual(kkl.split(b"", True), [])
+
+    def test_damage_is_noticed(self):
+        for kwp, good in ((True, framed("87F11043013303010000")), (False, framed("486B1043013303010000"))):
+            for i in range(len(good)):
+                self.assertIsNone(kkl.split(good[:i] + bytes([good[i] ^ 0x04]) + good[i + 1:], kwp), (kwp, i))
+            self.assertIsNone(kkl.split(good[:-1], kwp))
+            self.assertIsNone(kkl.split(good + b"\x00", kwp))
+
+    def test_late_wake_up_pulse_is_repeated(self):
+        link, sleeps = kkl.KLine.__new__(kkl.KLine), [0.030, 0.025, 0.025, 0.025]
+        link._port = mock.Mock()
+        link._exchange = lambda request, tries: [types.SimpleNamespace(data=b"\xC1\x8F\x8F")]
+        clock = [0.0]
+
+        def late(moment):
+            clock[0] += sleeps.pop(0)
+
+        with mock.patch.object(kkl, "wait_until", late), mock.patch.object(kkl.time, "sleep"), \
+                mock.patch.object(kkl.time, "monotonic", lambda: clock[0]):
+            self.assertTrue(link._fast_start())
+        self.assertEqual(sleeps, [])  # both pulses used: one late, one good
+
+    def test_vin_with_a_missing_part(self):
+        parts = [bytes.fromhex(f"49020{n}30303030") for n in (1, 2, 4)]
+        self.assertIsNone(kkl.join(parts))
+
+    def test_pending_codes_on_older_cars_with_elm327(self):
+        car = fake_car()
+        car._obd.protocol_id = lambda: "3"
+        for lines, expected in (
+            (["48 6B 10 47 04 20 00 00 00 00 2E"], ["P0420"]),
+            (["48 6B 10 47 01 33 03 01 04 20 5F", "48 6B 10 47 01 71 00 00 00 00 7C"],
+             ["P0133", "P0301", "P0420", "P0171"]),
+            (["48 6B 10 47 00 00 00 00 00 00 0A"], []),
+        ):
+            car._send = lambda raw: lines
+            self.assertEqual([c for c, _ in car.pending_codes()], expected)
+        for lines in (["NO DATA"], ["BUS ERROR"], []):
+            car._send = lambda raw: lines
+            self.assertIsNone(car.pending_codes())
+
+
+class SlowWire(serial.serial_for_url("socket://", do_not_open=True).__class__):
+    """The simulator can't see slow bits, so read them here and pass the byte on."""
+
+    def _update_break_state(self):
+        now = time.monotonic()
+        if self._break_state and not getattr(self, "edges", None):
+            self.edges = []
+        if hasattr(self, "edges"):
+            self.edges.append((now, not self._break_state))
+            if len(self.edges) == 10:
+                self.slots = [b[0] - a[0] for a, b in zip(self.edges, self.edges[1:])]
+                self.sent = sum(level << i for i, (_, level) in enumerate(self.edges[1:9]))
+                self.pending = True
+
+    def reset_input_buffer(self):
+        super().reset_input_buffer()
+        if getattr(self, "pending", False):
+            self.pending = False
+            self.write(bytes([self.sent]))
+
+
+class KklSimulated(unittest.TestCase):
+    def setUp(self):
+        self.process, self.address = app.start_simulator(use_kkl=True)
+        self.addCleanup(app.stop_simulator, self.process)
+
+    def check(self, car):
+        self.assertEqual([c for c, _ in car.stored_codes()], ["P0133", "P0301"])
+        self.assertEqual([c for c, _ in car.pending_codes()], ["P0420"])
+        self.assertEqual(car.vin(), "UU1TESTCAR0000001")
+        light, tests = car.status()
+        self.assertTrue(light)
+        self.assertEqual([name for name, done in tests if not done], ["Catalyst"])
+        freeze = car.freeze_frame()
+        self.assertEqual(freeze["code"][0], "P0301")
+        self.assertEqual(dict((n, v) for n, v, _ in freeze["values"])["Engine speed"], 1726)
+        self.assertEqual(len(car.live), 8)
+        for name, cmd, *_ in car.live + car.more:
+            self.assertIsNotNone(car.read(cmd), name)
+        self.assertIsNone(car.self_tests())
+        self.assertTrue(all(codes is None for _, codes, _ in car.renault_modules()))
+
+    def test_fast_start(self):
+        car = Car(self.address, use_kkl=True)
+        self.addCleanup(car.close)
+        self.assertIn("fast", car.protocol)
+        self.check(car)
+        for raw in (b"\x04", b"\x14\xff\x00", b"\x10\x85", b"\x2f\x01", b"\x3b\x01", b"\x08\x01"):
+            with self.assertRaises(PermissionError):
+                car._obd._exchange(raw)
+        self.assertEqual(len(car.stored_codes()), 2)
+
+    def test_slow_start(self):
+        wires = []
+
+        def open_wire(url, **options):
+            wires.append(SlowWire(url, **options))
+            return wires[0]
+
+        with mock.patch.object(kkl.serial, "serial_for_url", open_wire), \
+                mock.patch.object(kkl.KLine, "_fast_start", lambda self: False):
+            car = Car(self.address, use_kkl=True)
+            self.addCleanup(car.close)
+        self.assertEqual(wires[0].sent, 0x33)
+        for slot in wires[0].slots:
+            self.assertAlmostEqual(slot, 0.2, delta=0.01)
+        self.assertIn("9141", car.protocol)
+        self.check(car)
+
+    def test_cable_unplugged(self):
+        car = Car(self.address, use_kkl=True)
+        self.process.terminate()
+        self.process.wait()
+        with self.assertRaises(CarError):
+            for _ in range(MAX_FAILURES):
+                car.stored_codes()
+
+    def test_wrong_cable(self):
+        process, address = app.start_simulator()  # an ELM327, not a KKL cable
+        self.addCleanup(app.stop_simulator, process)
+        with self.assertRaises(CarError):
+            Car(address, use_kkl=True)
+        with self.assertRaises(CarError):
+            Car("/dev/cu.nothing", use_kkl=True)
+
+
+class LostAdapter(unittest.TestCase):
+    def test_reports_disconnect(self):
+        process, address = app.start_simulator()
+        try:
+            car = Car(address)
+        finally:
+            app.stop_simulator(process)
+        with self.assertRaises(CarError):
+            for _ in range(MAX_FAILURES):
+                car.stored_codes()
+        car.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

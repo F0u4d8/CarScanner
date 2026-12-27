@@ -38,6 +38,8 @@ More of them: https://doi.org/10.35097/1130. The app only draws them; it doesn't
 
 ## Licences
 
+carCheck's own code is GPL-2.0-only (see `LICENSE`), like python-OBD, which it uses. The data files keep their own licences:
+
 Code meanings come from [OBDex](https://github.com/foerbsnavi/OBDex) (CC0). `build_codes.py` updates them.
 Extra sensors and live data by make: vehicle signal definitions adapted from the [OBDb](https://github.com/OBDb), by OBDb
 contributors, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). `brand_live.json.gz`
@@ -47,6 +49,4 @@ obdb@clutch.engineering before you release a product with its data. `build_brand
 VIN details use [vininfo](https://github.com/idlesign/vininfo) (BSD-3-Clause).
 The drive in `samples/` is unchanged from: Weber, Marc (2023), Automotive OBD-II Dataset, https://doi.org/10.35097/1130,
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-python-OBD is GPL-2.0-only, so a shared version of this app must be GPL-2.0 compatible.
 The simulator is CC BY-NC-SA: use it for development, don't bundle it with the app.
-# CarScanner

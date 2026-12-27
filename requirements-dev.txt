@@ -1,0 +1,3 @@
+-r requirements.txt
+# Simulated car, for development only. Licence is CC BY-NC-SA: don't ship it with the app.
+ELM327-emulator==4.0.1
