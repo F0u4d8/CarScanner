@@ -1,7 +1,12 @@
 Reads engine fault codes, live data, freeze frames and more from OBD-II cars. Read-only: it can't clear codes or change settings.
 
-**This is an early version, tested only against a simulated car. It has not been tried on a real car or with a real adapter yet.**
+**This is an early version, tested only against simulated cars. It has not been tried on a real car or with a real adapter yet.**
 Don't use it to decide whether brakes or airbags are safe.
+
+## New in this version
+
+- A new window: a dashboard with a rev counter, speedometer and engine warning light, a side menu, and light and dark mode.
+- A simulated car is included, so you can try the app without a car. Its results are always marked as simulated.
 
 ## Download
 
@@ -11,7 +16,7 @@ Don't use it to decide whether brakes or airbags are safe.
 | Mac with an M1 chip or newer | `CarScanner-Mac-Apple-Silicon.zip` |
 | Mac with an Intel chip | `CarScanner-Mac-Intel.zip` |
 
-You don't need Python. You do need an ELM327-type OBD adapter, or a KKL cable for older cars. The simulated car isn't included.
+You don't need Python. To try it without a car, choose **Simulated car** under Connection. For a real car you need an ELM327-type OBD adapter, or a KKL cable for older cars.
 
 ## First start
 

@@ -9,10 +9,10 @@ that it can also draw as a graph. Read-only: it can't clear codes or change sett
 Needs Python with Tk (python.org builds include it).
 
     python3.14 -m venv .venv
-    .venv/bin/pip install -r requirements-dev.txt
+    .venv/bin/pip install -r requirements.txt
     .venv/bin/python app.py
 
-Keep "Simulated car" selected to try it without a car. For a real car, pick the
+Choose "Simulated car" under Connection to try it without a car. For a real car, pick the
 adapter's port, or type `socket://ADDRESS:PORT` for a Wi-Fi adapter. Test while parked.
 
 Cable types: ELM327 compatible adapters (most cars), and KKL cables (K-line, mostly before 2008).
@@ -22,8 +22,8 @@ More of them: https://doi.org/10.35097/1130. The app only draws them; it doesn't
 
 ## Download
 
-Get the Windows or Mac app from [Releases](https://github.com/F0u4d8/CarScanner/releases). It needs no Python. The simulated
-car isn't included, because of its licence. The app isn't signed, so Windows and macOS warn about it the first time.
+Get the Windows or Mac app from [Releases](https://github.com/F0u4d8/CarScanner/releases). It needs no Python.
+The app isn't signed, so Windows and macOS warn about it the first time.
 
 To publish a new version, update `RELEASE_NOTES.md`, then push a tag such as `v0.2.0`. GitHub builds and tests the apps first.
 
@@ -31,6 +31,7 @@ To read a car once and save a report without the window: `CarScanner.exe --repor
 
 ## Test
 
+    .venv/bin/pip install -r requirements-dev.txt
     .venv/bin/python -m unittest -v
 
 ## Limits
@@ -43,7 +44,7 @@ To read a car once and save a report without the window: `CarScanner.exe --repor
   and some models have few. Modules other than the engine (7E0) are only asked while the car stands still.
   Readings that need a diagnostic session are left out.
 - VIN details are hints. Model years are unreliable for European cars.
-- Tested only against the simulator so far, not on a real car.
+- Tested only against simulated cars so far, not on a real car.
 
 ## Licences
 
@@ -58,4 +59,5 @@ obdb@clutch.engineering before you release a product with its data. `build_brand
 VIN details use [vininfo](https://github.com/idlesign/vininfo) (BSD-3-Clause).
 The drive in `samples/` is unchanged from: Weber, Marc (2023), Automotive OBD-II Dataset, https://doi.org/10.35097/1130,
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-The simulator is CC BY-NC-SA: use it for development, don't bundle it with the app.
+The simulated car in the app (`demo.py`) is CarScanner's own. The tests also use ELM327-emulator, which is CC BY-NC-SA:
+install it for development only, and don't bundle it with the app.

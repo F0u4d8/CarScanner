@@ -7,7 +7,9 @@ from datetime import datetime, time
 from pathlib import Path
 from tkinter import ttk
 
-SURFACE, INK, MUTED, GRID, AXIS, LINE = "#ffffff", "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#257de0"
+from look import ACCENT, GROUND, HOVER, INK, LINE as GRID, MUTED, PAPER as SURFACE
+
+AXIS, LINE = MUTED, ACCENT
 LEFT, RIGHT, TOP, BOTTOM, STRIP = 70, 16, 26, 14, 92  # pixels
 GAP = 10  # seconds without a value before the line is broken
 LIMIT = 200_000  # rows; hours of driving
@@ -76,14 +78,16 @@ def thin(points, width):
 class GraphWindow(tk.Toplevel):
     def __init__(self, parent, path):
         self.simulated, self.series = load(path)  # first, so a bad file opens no window
-        super().__init__(parent)
+        super().__init__(parent, background=GROUND)
         self.title(f"CarScanner: {Path(path).name}")
         self.end = max(p[-1][0] for p in self.series.values()) or 1
         note = "SIMULATED CAR, not real results. " if self.simulated else ""
         ttk.Label(self, padding=(12, 8), text=f"{note}{Path(path).name}, {clock_text(self.end)} long. "
                   "Click readings on the left to show or hide them. Point at the graph for values.").pack(anchor="w")
         names = list(self.series)
-        self.list = tk.Listbox(self, selectmode="multiple", exportselection=False, width=34, height=20)
+        self.list = tk.Listbox(self, selectmode="multiple", exportselection=False, width=34, height=20,
+                               background=SURFACE, foreground=INK, selectbackground=HOVER, selectforeground=INK,
+                               borderwidth=8, relief="flat", highlightthickness=0, activestyle="none")
         self.list.insert("end", *names)
         self.list.selection_set(0, min(4, len(names)) - 1)
         self.list.bind("<<ListboxSelect>>", lambda _: self.draw())

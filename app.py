@@ -2,8 +2,6 @@
 import csv
 import itertools
 import queue
-import socket
-import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -14,6 +12,8 @@ from tkinter import filedialog, messagebox, ttk
 from serial.tools import list_ports
 
 import brand_live
+import demo
+import look
 import vin
 from car import EXTRA_SIGNALS, LIVE, SENSORS, Car, CarError
 from graph import GraphWindow
@@ -21,8 +21,6 @@ from meanings import details
 from renault import LISTED
 
 SIMULATOR = "Simulated car"
-# The packaged app has no simulated car: the simulator's licence doesn't allow bundling it.
-SIMULATORS = [] if getattr(sys, "frozen", False) else [SIMULATOR]
 UNITS = {name: unit for name, _, unit in SENSORS} | {
     name: brand_live.UNITS.get(s.get("unit"), "") for name, s in EXTRA_SIGNALS.items()}
 MAC_PORTS = ("/dev/cu.Bluetooth-Incoming-Port", "/dev/cu.debug-console")  # never a car adapter
@@ -34,28 +32,6 @@ def adapter_ports():
 
 CHOOSE = "Connect, then choose the make, model and module."
 ELM, KKL = "ELM327 adapter", "KKL cable (older cars)"
-
-
-def start_simulator(use_kkl=False):
-    """Start the simulated car as its own process. Returns (process, address)."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    script = Path(__file__).with_name("simulator.py")
-    process = subprocess.Popen(
-        [sys.executable, str(script), str(port), *(["kkl"] if use_kkl else [])],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    if process.stdout.readline().strip() != "ready":
-        stop_simulator(process)
-        raise CarError("The simulator didn't start. Run: pip install -r requirements-dev.txt")
-    return process, f"socket://127.0.0.1:{port}"
-
-
-def stop_simulator(process):
-    process.terminate()
-    process.wait(timeout=5)
-    process.stdin.close()
-    process.stdout.close()
 
 
 def codes_text(codes):
@@ -216,12 +192,12 @@ class Worker(threading.Thread):
         self.out.put((self, kind, data))
 
     def run(self):
-        car = simulator = None
+        car = None
         error = None
         try:
             port = self.port
             if port == SIMULATOR:
-                simulator, port = start_simulator(self.use_kkl)
+                port = demo.start(self.use_kkl)
             car = Car(port, self.use_kkl)
             self.send("connected", [row[0] for row in car.live + car.more] + [
                 s["name"] for _, signals in car.extra for s in signals])
@@ -267,8 +243,6 @@ class Worker(threading.Thread):
                 if car:
                     car.close()
             finally:
-                if simulator:
-                    stop_simulator(simulator)
                 self.send("closed", error)
 
 
@@ -282,112 +256,176 @@ class App(tk.Tk):
         self.names = []
         self.live = {}
 
-        top = ttk.Frame(self, padding=12)
+        look.apply(self)
+        top = ttk.Frame(self, padding=(20, 12))
         top.pack(fill="x")
-        ttk.Label(top, text="Cable type").pack(side="left")
+        ttk.Label(top, text="CarScanner", style="Brand.TLabel").pack(side="left", padx=(0, 28))
+        ttk.Label(top, text="Cable", style="Muted.TLabel").pack(side="left")
         self.cable = ttk.Combobox(top, width=20, values=(ELM, KKL), state="readonly")
         self.cable.set(ELM)
-        self.cable.pack(side="left", padx=8)
-        ttk.Label(top, text="Connection").pack(side="left")
+        self.cable.pack(side="left", padx=(8, 16))
+        ttk.Label(top, text="Connection", style="Muted.TLabel").pack(side="left")
         # Editable, so a Wi-Fi adapter can be typed in: socket://192.168.0.10:35000
-        self.port = ttk.Combobox(top, width=26, postcommand=self.list_ports)
-        self.port.set((SIMULATORS or adapter_ports() or [""])[0])
+        self.port = ttk.Combobox(top, width=24, postcommand=self.list_ports)
+        self.port.set((adapter_ports() or [SIMULATOR])[0])
         self.port.pack(side="left", padx=8)
-        self.connect_button = ttk.Button(top, text="Connect", width=len("Disconnect"), command=self.toggle)
+        self.connect_button = ttk.Button(
+            top, text="Connect", width=len("Disconnect"), command=self.toggle, style="Main.TButton")
         self.connect_button.pack(side="left")
         self.save_button = ttk.Button(top, text="Save report…", command=self.save, state="disabled")
         self.save_button.pack(side="right")
         self.scan_button = ttk.Button(top, text="Read codes again", command=self.scan, state="disabled")
         self.scan_button.pack(side="right", padx=8)
 
-        self.status = ttk.Label(self, padding=(12, 0), text="Not connected. Test while parked.")
-        self.status.pack(fill="x")
-        self.summary = ttk.Label(self, padding=(12, 4))
-        self.summary.pack(fill="x")
+        self.cluster = look.Cluster(self, [(name, unit, low, high) for name, _, unit, low, high in LIVE])
+        self.cluster.tell(status="Not connected.")
+        self.cluster.pack(fill="x")
 
-        self.tabs = ttk.Notebook(self)
-        self.tabs.pack(fill="both", expand=True, padx=12, pady=8)
-        self.codes = self.add_table("Engine fault codes", ("Type", 90), ("Code", 90), ("Meaning", 500))
+        side = ttk.Frame(self, padding=(12, 14))
+        side.pack(side="left", fill="y")
+        self.side, self.page, self.menu = side, tk.IntVar(self), {}
+        self.pages = ttk.Frame(self, style="Paper.TFrame")
+        self.pages.pack(side="left", fill="both", expand=True)
+
+        self.codes = self.add_table(
+            "Engine fault codes", "Faults the engine computer has saved. Choose one to see what it can mean.",
+            ("Type", 110), ("Code", 90), ("Meaning", 480))
         self.module_codes = self.add_table(
-            "ABS & airbag", ("Module", 80), ("Code", 100), ("Status", 170), ("Meaning", 420))
+            "ABS and airbag", "Faults saved by these two modules. Renault and Dacia only.",
+            ("Module", 90), ("Code", 100), ("Status", 180), ("Meaning", 380))
         self.details = {}
         self.add_details(self.codes)
         self.modules_button = ttk.Button(
-            self.module_codes.master, text="Read ABS and airbag codes (Renault/Dacia only)",
-            command=self.read_modules, state="disabled")
-        self.modules_button.pack(side="top", anchor="w", pady=(0, 8), before=self.module_codes.bar)
+            self.module_codes.head, style="Paper.TButton", text="Read ABS and airbag codes", command=self.read_modules, state="disabled")
+        self.modules_button.pack(side="right")
         self.add_details(self.module_codes)
-        self.readiness = self.add_table("Emissions readiness", ("Self-test", 260), ("Since codes were cleared", 400))
+        self.freeze = self.add_table(
+            "Freeze frame", "What the engine was doing at the moment a fault was saved.",
+            ("Reading", 300), ("When the fault was set", 380))
+        self.readiness = self.add_table(
+            "Emissions readiness", "Which of the car's own checks have finished since its codes were last cleared.",
+            ("Self-test", 300), ("Since codes were cleared", 380))
         self.test_results = self.add_table(
-            "Self-test results", ("Monitor", 210), ("Test", 240), ("Value", 90), ("Limits", 140), ("Result", 130))
-        self.freeze = self.add_table("Freeze frame", ("Reading", 260), ("When the fault was set", 400))
-        self.more = self.add_table("More sensors", ("Sensor", 420), ("Now", 240))
-
+            "Self-test results", "What the car measured in those checks, and the limits it judges itself by.",
+            ("Monitor", 240), ("Test", 310), ("Value", 80), ("Limits", 115), ("Result", 125))
+        self.more = self.add_table(
+            "More sensors", "Everything else this car reports, updated while connected.", ("Sensor", 420), ("Now", 240))
         self.add_brand_tab()
 
-        gauges = ttk.LabelFrame(self, text="Live data", padding=8)
-        gauges.pack(fill="x", padx=12, pady=(0, 12))
-        self.gauges = {}
-        for i, (name, _, unit, low, high) in enumerate(LIVE):
-            cell = ttk.Frame(gauges, padding=8)
-            cell.grid(row=i // 4, column=i % 4, sticky="ew")
-            gauges.columnconfigure(i % 4, weight=1)
-            ttk.Label(cell, text=name).pack(anchor="w")
-            value = ttk.Label(cell, text="—", font=("TkDefaultFont", 20))
-            value.pack(anchor="w")
-            bar = ttk.Progressbar(cell, maximum=high - low)
-            bar.pack(fill="x")
-            self.gauges[name] = (value, bar, unit, low, high)
-        record = ttk.Frame(gauges, padding=(8, 4))
-        record.grid(row=2, column=0, columnspan=4, sticky="ew")
+        self.record_status = ttk.Label(side, style="Muted.TLabel", wraplength=180)
+        self.record_status.pack(side="bottom", fill="x", padx=4, pady=(8, 0))
+        ttk.Button(side, text="Open a graph…", command=self.open_graph).pack(side="bottom", fill="x", pady=(8, 0))
         self.record_button = ttk.Button(
-            record, text="Start recording…", command=self.toggle_recording, state="disabled")
-        self.record_button.pack(side="left")
-        ttk.Button(record, text="Open a graph…", command=self.open_graph).pack(side="left", padx=(8, 0))
-        self.record_status = ttk.Label(record)
-        self.record_status.pack(side="left", padx=8)
+            side, text="Start recording…", command=self.toggle_recording, state="disabled")
+        self.record_button.pack(side="bottom", fill="x", pady=(16, 0))
 
+        self.add_welcome()
+        self.show_page()
         self.update_idletasks()
         self.minsize(self.winfo_reqwidth(), self.winfo_reqheight())  # nothing cut off
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         self.after(100, self.pump)
 
-    def add_table(self, title, *columns):
-        frame = ttk.Frame(self.tabs, padding=8)
-        self.tabs.add(frame, text=title)
-        table = ttk.Treeview(frame, columns=[c for c, _ in columns], show="headings", height=5)
+    def add_welcome(self):
+        """Covers the empty tables until there is something to show."""
+        self.welcome = ttk.Frame(self.pages, style="Paper.TFrame", padding=(28, 24))
+        ttk.Label(self.welcome, text="Connect to a car", style="Title.TLabel").pack(anchor="w")
+        self.problem = ttk.Label(self.welcome, style="Problem.TLabel", wraplength=640)
+        self.problem.pack(anchor="w", pady=(4, 4))
+        for step in ("1.  Park, put the handbrake on and turn the ignition on.",
+                     "2.  Plug the adapter into the car, then connect it to this computer.",
+                     "3.  Choose its connection at the top, then Connect. For Wi-Fi, type socket://ADDRESS:PORT."):
+            ttk.Label(self.welcome, text=step, style="Paper.TLabel").pack(anchor="w", pady=4)
+        ttk.Label(self.welcome, style="PaperMuted.TLabel", wraplength=640, text=(
+            "CarScanner only reads. It can't clear codes or change settings.")).pack(anchor="w", pady=(14, 18))
+        ttk.Button(self.welcome, style="Paper.TButton", text="Try the simulated car", command=self.try_simulator).pack(anchor="w")
+        self.show_welcome(True)
+
+    def show_welcome(self, shown):
+        if shown:
+            self.welcome.place(relwidth=1, relheight=1)
+            self.welcome.lift()
+        else:
+            self.welcome.place_forget()
+        for button in self.menu.values():
+            button["state"] = "disabled" if shown else "normal"
+
+    def try_simulator(self):
+        self.port.set(SIMULATOR)
+        self.toggle()
+
+    def say(self, text):
+        self.cluster.tell(status=text)
+
+    def show_page(self):
+        for number, (table, _) in enumerate(self.menu.items()):
+            if number == self.page.get():
+                table.page.pack(fill="both", expand=True)
+            else:
+                table.page.pack_forget()
+
+    def add_table(self, title, about, *columns):
+        page = ttk.Frame(self.pages, style="Paper.TFrame", padding=(28, 18, 16, 14))
+        head = ttk.Frame(page, style="Paper.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        words = ttk.Frame(head, style="Paper.TFrame")
+        words.pack(side="left")
+        ttk.Label(words, text=title, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(words, text=about, style="PaperMuted.TLabel").pack(anchor="w")
+        body = ttk.Frame(page, style="Paper.TFrame")
+        body.pack(side="top", fill="both", expand=True)
+        table = ttk.Treeview(body, columns=[c for c, _ in columns], show="tree headings", height=5)
+        table.column("#0", width=36, stretch=False)  # for the coloured dots
         for column, width in columns:
             table.heading(column, text=column, anchor="w")
             table.column(column, width=width, stretch=column == columns[-1][0])
-        bar = ttk.Scrollbar(frame, command=table.yview)
-        table.configure(yscrollcommand=bar.set)
-        table.bar = bar
-        bar.pack(side="right", fill="y")
-        table.pack(side="left", fill="both", expand=True)
+        bar = ttk.Scrollbar(body, command=table.yview)
+
+        def scrolled(first, last):
+            bar.set(first, last)
+            needed = float(first) > 0 or float(last) < 1
+            if needed != bool(bar.grid_info()):  # only on a change: moving it redraws the table, which calls this
+                bar.grid() if needed else bar.grid_remove()
+
+        table.configure(yscrollcommand=scrolled)
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+        table.grid(row=0, column=0, sticky="nsew")
+        bar.grid(row=0, column=1, sticky="ns")
+        table.page, table.head, table.body, table.title = page, head, body, title
+        self.menu[table] = ttk.Radiobutton(
+            self.side, text=title, value=len(self.menu), variable=self.page, command=self.show_page,
+            style="Nav.TRadiobutton", width=22)
+        self.menu[table].pack(fill="x", pady=1)
         return table
+
+    def count(self, table, found):
+        """Show in the menu how many problems a page has."""
+        self.menu[table]["text"] = f"{table.title} ({found})" if found else table.title
 
     def add_brand_tab(self):
         self.brand_table = self.add_table(
-            "Live data by make", ("Reading", 380), ("Now", 140), ("How sure", 250))
-        frame, bar = self.brand_table.master, self.brand_table.bar
-        choose = ttk.Frame(frame)
-        choose.pack(side="top", fill="x", before=bar)
-        self.make = ttk.Combobox(choose, width=16, values=brand_live.makes(), state="readonly")
+            "Live data by make", "Extra readings for one make and model. They may be wrong on your car.",
+            ("Reading", 360), ("Now", 140), ("How sure", 230))
+        page, body = self.brand_table.page, self.brand_table.body
+        choose = ttk.Frame(page, style="Paper.TFrame")
+        choose.pack(side="top", fill="x", before=body)
+        self.make = ttk.Combobox(choose, style="Paper.TCombobox", width=16, values=brand_live.makes(), state="readonly")
         self.make.set("Choose the make")
         self.make.bind("<<ComboboxSelected>>", self.choose_make)
         self.make.pack(side="left", padx=(0, 8))
-        self.model = ttk.Combobox(choose, width=22, state="disabled")
+        self.model = ttk.Combobox(choose, style="Paper.TCombobox", width=22, state="disabled")
         self.model.bind("<<ComboboxSelected>>", self.choose_model)
         self.model.pack(side="left")
-        self.module = ttk.Combobox(choose, width=22, state="disabled")
+        self.module = ttk.Combobox(choose, style="Paper.TCombobox", width=22, state="disabled")
         self.module.pack(side="left", padx=8)
         self.brand_button = ttk.Button(
-            choose, text="Start", width=6, command=self.toggle_brand, state="disabled")
+            choose, style="Paper.TButton", text="Start", width=6, command=self.toggle_brand, state="disabled")
         self.brand_button.pack(side="left")
-        self.brand_status = ttk.Label(frame, text=CHOOSE)
-        self.brand_status.pack(side="top", fill="x", pady=8, before=bar)
-        ttk.Label(frame, text=brand_live.CREDIT + " Values may be wrong on your car.").pack(
-            side="bottom", anchor="w", pady=(8, 0), before=bar)
+        self.brand_status = ttk.Label(page, text=CHOOSE, style="Paper.TLabel")
+        self.brand_status.pack(side="top", fill="x", pady=8, before=body)
+        ttk.Label(page, text=brand_live.CREDIT, style="PaperMuted.TLabel").pack(
+            side="bottom", anchor="w", pady=(8, 0), before=body)
 
     def choose_make(self, _=None):
         names = brand_live.models(self.make.get())
@@ -467,9 +505,11 @@ class App(tk.Tk):
 
     def add_details(self, table):
         """A box under the table that explains the selected code."""
-        box = tk.Text(table.master, height=9, width=1, wrap="word", state="disabled", relief="flat",
-                      font="TkDefaultFont", padx=8, pady=6)
-        box.pack(side="bottom", fill="x", pady=(8, 0), before=table.bar)
+        box = tk.Text(table.page, height=8, width=1, wrap="word", state="disabled", relief="flat", spacing1=3,
+                      font="TkDefaultFont", padx=14, pady=8, background=look.GROUND, foreground=look.INK,
+                      highlightthickness=0, borderwidth=0)
+        box.tag_configure("lead", font=self.fonts["bold"])
+        box.pack(side="bottom", fill="x", pady=(10, 0), padx=(0, 12), before=table.body)
         self.details[table] = box
         table.bind("<<TreeviewSelect>>", lambda _: self.explain(table))
         self.explain(table)
@@ -484,27 +524,30 @@ class App(tk.Tk):
         box = self.details[table]
         box["state"] = "normal"
         box.replace("1.0", "end", text)
+        for line, words in enumerate(text.split("\n"), 1):  # the code, and the label before each list
+            lead = len(words) if line == 1 and table.selection() else words.split(".")[0].find(":") + 1
+            box.tag_add("lead", f"{line}.0", f"{line}.{lead}")
         box["state"] = "disabled"
 
     def fill(self, table, rows):
         table.delete(*table.get_children())
         for row in rows:
-            table.insert("", "end", values=row)
+            table.insert("", "end", values=row, image=self.images.get(look.mark(row), ""))
         if table in self.details:
             self.explain(table)
 
     def list_ports(self):
-        self.port["values"] = [*SIMULATORS, *adapter_ports()]
+        self.port["values"] = [*adapter_ports(), SIMULATOR]
 
     def toggle(self):
         if self.worker:
             self.worker.stop.set()
             self.connect_button["state"] = "disabled"
-            self.status["text"] = "Disconnecting…"
+            self.say("Disconnecting…")
             return
         port = self.port.get().strip()
         if not port:
-            self.status["text"] = "Plug in the adapter, then choose it under Connection."
+            self.problem["text"] = "Plug in the adapter, then choose it under Connection."
             return
         self.info = self.modules = self.tests = self.brand = None
         self.live = {}
@@ -512,7 +555,9 @@ class App(tk.Tk):
         self.save_button["state"] = "disabled"
         self.port["state"] = self.cable["state"] = "disabled"
         self.connect_button["text"] = "Disconnect"
-        self.status["text"] = "Connecting… this can take up to a minute."
+        self.problem["text"] = ""
+        self.show_welcome(False)
+        self.cluster.tell(status="Connecting… this can take up to a minute.", simulated=port == SIMULATOR)
         self.worker = Worker(port, self.cable.get() == KKL, self.messages)
         self.worker.start()
 
@@ -520,9 +565,12 @@ class App(tk.Tk):
         for table in (self.codes, self.module_codes, self.readiness,
                       self.test_results, self.freeze, self.more, self.brand_table):
             self.fill(table, [])
-        self.summary["text"] = self.record_status["text"] = ""
-        for name in self.gauges:
-            self.show_value(name, None)
+            self.count(table, 0)
+        self.record_status["text"] = ""
+        self.cluster.missing.clear()
+        self.cluster.tell(car="", light=None)
+        for name in self.cluster.readings:
+            self.cluster.show(name, None)
 
     def scan(self):
         self.scan_button["state"] = "disabled"
@@ -538,6 +586,7 @@ class App(tk.Tk):
     def on_modules(self, modules):
         self.modules = modules
         self.fill(self.module_codes, module_rows(modules))
+        self.count(self.module_codes, sum(len(codes or []) for _, codes, _ in modules))
         self.modules_button["state"] = "normal"
 
     def pump(self):
@@ -550,6 +599,7 @@ class App(tk.Tk):
     def on_tests(self, tests):
         self.tests = tests
         self.fill(self.test_results, test_rows(tests))
+        self.count(self.test_results, sum(row[-1] == "OUTSIDE LIMITS" for row in tests or []))
 
     def toggle_recording(self):
         if self.recording:
@@ -597,21 +647,17 @@ class App(tk.Tk):
     def on_connected(self, names):
         self.names = names
         self.record_button["state"] = "normal"
-        kind = "SIMULATED car, not real results" if self.worker.port == SIMULATOR else "car"
-        self.status["text"] = f"Connected to {kind}. Reading only."
-        for name, (label, *_) in self.gauges.items():
-            if name not in names:
-                label["text"] = "Not supported"
+        self.say("Connected. Reading the car…")
+        self.cluster.missing.update(self.cluster.readings.keys() - set(names))
         for name in names:
-            if name not in self.gauges:
+            if name not in self.cluster.readings:
                 self.more.insert("", "end", iid=name, values=(name, "—"))
 
     def on_info(self, info):
         self.info = info
-        light = {True: "ON", False: "off", None: "unknown"}[info["light"]]
         about = vin.describe(info["vin"])
-        self.summary["text"] = (f"VIN: {info['vin'] or 'not available'}{f' ({about})' if about else ''}"
-                                f"     Engine warning light: {light}")
+        self.cluster.tell(status="Connected. Reading only.", light=info["light"],
+                          car=f"VIN {info['vin'] or 'not available'}{chr(10) + about if about else ''}")
         self.fill(self.readiness, readiness_rows(info["readiness"]))
         self.fill(self.freeze, freeze_rows(info["freeze"]))
         self.fill(self.codes, [])
@@ -622,7 +668,9 @@ class App(tk.Tk):
             else:
                 rows = [("—", NO_PERMANENT if kind == "permanent" and found is None else codes_text(found)[0])]
             for row in rows:
-                self.codes.insert("", "end", values=(kind.capitalize(), *row))
+                row = kind.capitalize(), *row
+                self.codes.insert("", "end", values=row, image=self.images.get(look.mark((*row, "")[:3]), ""))
+        self.count(self.codes, len({code for kind in ("stored", "pending", "permanent") for code, _ in info[kind] or []}))
         self.explain(self.codes)
         self.scan_button["state"] = self.save_button["state"] = "normal"
         if not self.worker.modules.is_set():
@@ -635,17 +683,15 @@ class App(tk.Tk):
             self.show_value(name, value)
 
     def show_value(self, name, value):
-        if name not in self.gauges:
+        if name in self.cluster.readings:
+            self.cluster.show(name, value)
+        else:
             self.more.set(name, "Now", shown(name, value))
-            return
-        label, bar, unit, low, high = self.gauges[name]
-        label["text"] = "—" if value is None else f"{value:.0f} {unit}"
-        bar["value"] = 0 if value is None else min(max(value, low), high) - low
 
     def on_closed(self, error):
         self.worker = None
         self.stop_brand(CHOOSE)
-        for name in (*self.gauges, *self.more.get_children()):  # never leave old readings looking live
+        for name in (*self.cluster.readings, *self.more.get_children()):  # never leave old readings looking live
             self.show_value(name, None)
         self.port["state"] = "normal"
         self.cable["state"] = "readonly"
@@ -654,7 +700,12 @@ class App(tk.Tk):
             self.stop_recording()
         self.scan_button["state"] = self.modules_button["state"] = self.record_button["state"] = "disabled"
         self.fill(self.module_codes, module_rows(self.modules) if self.modules else [])
-        self.status["text"] = error or "Disconnected."
+        self.say(error or "Disconnected.")
+        if not self.info:  # nothing was read, so say what to do instead of showing empty tables
+            self.problem["text"] = error or ""
+            self.show_welcome(True)
+            if error:
+                self.say("Not connected.")
 
     def save(self):
         path = filedialog.asksaveasfilename(

@@ -16,13 +16,16 @@ from obd import OBDStatus
 
 import app
 import brand_live
+import demo
 import graph
 import kkl
+import look
 import meanings
 import renault
 import selftest
+import simulator
 import vin
-from car import ALLOWED, EXTRA, MAX_FAILURES, SENSORS, Car, CarError
+from car import ALLOWED, EXTRA, LIVE, MAX_FAILURES, SENSORS, Car, CarError
 
 
 def fake_car(*replies):
@@ -260,6 +263,52 @@ class Graphs(unittest.TestCase):
         self.assertIn((4321, 9), thinned)
 
 
+class Window(unittest.TestCase):
+    def test_dots_never_say_fine_without_an_answer(self):
+        for row, expected in (
+                (("Stored", "P0301", "Misfire"), look.RED), (("Pending", "P0420", "Catalyst"), look.AMBER),
+                (("Stored", "—", "None"), look.GREEN), (("Stored", "—", app.codes_text(None)[0]), None),
+                (("Permanent", "—", app.NO_PERMANENT), None), (("ABS", "—", "No codes", ""), look.GREEN),
+                (("ABS", "—", "NOT READ", "No answer."), look.AMBER), (("Catalyst", "NOT finished"), look.AMBER),
+                (("Catalyst", "Test", "1", "2", "OUTSIDE LIMITS"), look.RED), (("Airbag", "B1001", "Listed (status 4F)", ""), look.AMBER),
+                (("EGR", "—", "—", "—", "NOT READ: no answer"), look.AMBER), (("Coolant", "83 °C"), None)):
+            self.assertEqual(look.mark(row), expected, row)
+
+    def run_until(self, window, done):
+        deadline = time.monotonic() + 40
+        while not done():
+            self.assertLess(time.monotonic(), deadline)
+            window.update()
+            time.sleep(0.01)
+
+    def test_simulated_car_then_a_missing_adapter(self):
+        window = app.App()
+        self.addCleanup(window.quit_app)
+        self.assertTrue(window.welcome.winfo_manager())
+        window.try_simulator()
+        self.run_until(window, lambda: window.tests is not None)
+        self.assertFalse(window.welcome.winfo_manager())
+        self.assertTrue(window.cluster.simulated and window.cluster.light)
+        self.assertEqual(window.menu[window.codes]["text"], "Engine fault codes (3)")
+        self.assertEqual(window.menu[window.test_results]["text"], "Self-test results (1)")
+        self.run_until(window, lambda: window.cluster.values.get("Engine speed"))
+        for number in range(len(window.menu)):
+            window.page.set(number)
+            window.show_page()
+            window.update()  # a long table once made this never return
+        window.toggle()
+        self.run_until(window, lambda: not window.worker)
+        self.assertEqual(set(window.cluster.values.values()), {None})  # no old reading left looking live
+        self.assertFalse(window.welcome.winfo_manager())  # the codes stay readable
+
+        window.port.set("/dev/cu.nothing")
+        window.toggle()
+        self.run_until(window, lambda: not window.worker)
+        self.assertIn("No adapter answered", window.problem["text"])
+        self.assertTrue(window.welcome.winfo_manager())
+        self.assertFalse(window.cluster.simulated or window.codes.get_children())
+
+
 class Ports(unittest.TestCase):
     def test_built_in_mac_ports_are_hidden(self):
         found = [types.SimpleNamespace(device=d) for d in (*app.MAC_PORTS, "/dev/cu.usbserial-110")]
@@ -436,8 +485,8 @@ class BrandLive(unittest.TestCase):
 class Simulated(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.process, address = app.start_simulator()
-        cls.addClassCleanup(app.stop_simulator, cls.process)
+        cls.process, address = simulator.start()
+        cls.addClassCleanup(simulator.stop, cls.process)
         cls.car = Car(address)
         cls.addClassCleanup(cls.car.close)
 
@@ -520,6 +569,38 @@ class Simulated(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.car._obd.query(obd.commands.CLEAR_DTC, force=True)
         self.assertEqual(len(self.car.stored_codes()), 2)
+
+
+class BuiltIn(Simulated):
+    """The same tests on the car that ships with the app."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.car = Car(demo.start())
+        cls.addClassCleanup(cls.car.close)
+
+    def test_same_as_the_other_simulator(self):
+        process, address = simulator.start()
+        self.addCleanup(simulator.stop, process)
+        other = Car(address)
+        self.addCleanup(other.close)
+        for ask in ("stored_codes", "pending_codes", "permanent_codes", "vin", "status", "freeze_frame", "renault_modules"):
+            self.assertEqual(getattr(self.car, ask)(), getattr(other, ask)(), ask)
+        for rows in ("live", "more", "extra"):
+            self.assertEqual([r[0] for r in getattr(self.car, rows)], [r[0] for r in getattr(other, rows)], rows)
+        self.assertEqual({r[0] for r in self.car.self_tests()}, {r[0] for r in other.self_tests()})
+
+    def test_it_only_answers_reads(self):
+        adapter = demo.Adapter()
+        for command in ("04", "14FFFFFF", "2E0100", "1003", "08"):
+            self.assertEqual(adapter.answer(command, 0), ["NO DATA"], command)
+
+    def test_every_reading_stays_sensible(self):
+        """An hour of values, all of them inside what the app's own gauges can show."""
+        for seconds in range(3600):
+            for name, cmd, _, low, high in LIVE:
+                message = types.SimpleNamespace(data=bytearray([0x41, cmd.pid]) + demo.sensors(seconds)[cmd.pid])
+                self.assertTrue(low <= cmd.decode([message]).magnitude <= high, (name, seconds))
 
 
 def framed(*parts):
@@ -608,8 +689,8 @@ exact_timing = unittest.skipIf(sys.platform == "darwin" and os.environ.get("GITH
 
 class KklSimulated(unittest.TestCase):
     def setUp(self):
-        self.process, self.address = app.start_simulator(use_kkl=True)
-        self.addCleanup(app.stop_simulator, self.process)
+        self.process, self.address = simulator.start(use_kkl=True)
+        self.addCleanup(simulator.stop, self.process)
 
     def check(self, car):
         self.assertEqual([c for c, _ in car.stored_codes()], ["P0133", "P0301"])
@@ -639,6 +720,13 @@ class KklSimulated(unittest.TestCase):
         self.assertEqual(len(car.stored_codes()), 2)
 
     @exact_timing
+    def test_built_in_car(self):
+        car = Car(demo.start(use_kkl=True), use_kkl=True)
+        self.addCleanup(car.close)
+        self.assertEqual([c for c, _ in car.permanent_codes()], ["P0301"])
+        self.check(car)
+
+    @exact_timing
     def test_slow_start(self):
         wires = []
 
@@ -665,8 +753,8 @@ class KklSimulated(unittest.TestCase):
                 car.stored_codes()
 
     def test_wrong_cable(self):
-        process, address = app.start_simulator()  # an ELM327, not a KKL cable
-        self.addCleanup(app.stop_simulator, process)
+        process, address = simulator.start()  # an ELM327, not a KKL cable
+        self.addCleanup(simulator.stop, process)
         with self.assertRaises(CarError):
             Car(address, use_kkl=True)
         with self.assertRaises(CarError):
@@ -675,11 +763,11 @@ class KklSimulated(unittest.TestCase):
 
 class LostAdapter(unittest.TestCase):
     def test_reports_disconnect(self):
-        process, address = app.start_simulator()
+        process, address = simulator.start()
         try:
             car = Car(address)
         finally:
-            app.stop_simulator(process)
+            simulator.stop(process)
         with self.assertRaises(CarError):
             for _ in range(MAX_FAILURES):
                 car.stored_codes()

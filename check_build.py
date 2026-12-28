@@ -7,18 +7,22 @@ import tempfile
 from pathlib import Path
 
 import app
+import simulator
 
 program = Path(sys.argv[1]).resolve()
-simulator, address = app.start_simulator()
+# Once over the network, as with a real adapter, and once with the simulated car inside the app.
+process, address = simulator.start()
 try:
     with tempfile.TemporaryDirectory() as folder:
-        report = Path(folder, "report.txt")
-        subprocess.run([program, "--report", address, report], check=True, timeout=120)
-        text = report.read_text(encoding="utf-8")
+        for port in (address, app.SIMULATOR):
+            report = Path(folder, "report.txt")
+            subprocess.run([program, "--report", port, report], check=True, timeout=120)
+            text = report.read_text(encoding="utf-8")
+            for expected in ("P0301: Cylinder 1 Misfire Detected", "UU1TESTCAR0000001", "Renault Dacia", "OUTSIDE LIMITS"):
+                assert expected in text, f"{expected!r} is missing from:\n{text}"
+            assert ("SIMULATED CAR" in text) == (port == app.SIMULATOR), text
 finally:
-    app.stop_simulator(simulator)
-for expected in ("P0301: Cylinder 1 Misfire Detected", "UU1TESTCAR0000001", "Renault Dacia", "OUTSIDE LIMITS"):
-    assert expected in text, f"{expected!r} is missing from:\n{text}"
+    simulator.stop(process)
 
 window = subprocess.Popen([program], start_new_session=True)
 try:

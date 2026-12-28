@@ -1,9 +1,10 @@
-"""Simulated car with two stored faults, one pending, one permanent and a freeze frame. Stops when stdin closes.
+"""Simulated car made with somebody else's ELM327 emulator. For tests only: the app has its own, in demo.py.
 
-Run by the app, or by hand: python simulator.py [port] [kkl]
+Its licence doesn't allow shipping it. By hand: python simulator.py [port] [kkl]. Stops when stdin closes.
 With "kkl" it acts like an older car on a KKL cable instead of an ELM327 adapter.
 """
 import socket
+import subprocess
 import sys
 import time
 
@@ -79,6 +80,26 @@ class Wire:
 
     def close(self):
         self.link.close()
+
+
+def start(use_kkl=False):
+    """Start it as its own process. Returns (process, address)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    process = subprocess.Popen([sys.executable, __file__, str(port), *(["kkl"] if use_kkl else [])],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    if process.stdout.readline().strip() != "ready":
+        stop(process)
+        raise RuntimeError("The simulator didn't start. Run: pip install -r requirements-dev.txt")
+    return process, f"socket://127.0.0.1:{port}"
+
+
+def stop(process):
+    process.terminate()
+    process.wait(timeout=5)
+    process.stdin.close()
+    process.stdout.close()
 
 
 def main(port, kkl=False):
