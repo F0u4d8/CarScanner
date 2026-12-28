@@ -15,6 +15,7 @@ import serial
 from obd import OBDStatus
 
 import app
+import battery
 import brand_live
 import demo
 import graph
@@ -240,6 +241,39 @@ class ExtraSensors(unittest.TestCase):
                                        msg=(row["ask"], s["name"]))
 
 
+class Battery(unittest.TestCase):
+    def test_limits(self):
+        for step, volts, expected in (
+                ("off", 12.6, "Good"), ("off", 12.4, "Good"), ("off", 12.2, "Check"), ("off", 11.8, "TOO LOW"),
+                ("off", 13.4, "Check"), ("idle", 14.2, "Good"), ("idle", 13.0, "Check"), ("idle", 12.3, "TOO LOW"),
+                ("idle", 15.4, "TOO HIGH"), ("load", 13.0, "Good"), ("load", 12.7, "Check"), ("load", 12.1, "TOO LOW"),
+                ("load", 15.4, "TOO HIGH"), ("off", 24.8, "Not judged"), ("idle", 28.1, "Not judged"), ("off", 0.0, "Not judged")):
+            self.assertEqual(battery.judge(step, volts)[0], expected, (step, volts))
+
+    def measure(self, step, speed, volts):
+        ticks = iter(range(100))
+        fake = types.SimpleNamespace(engine_speed=lambda: speed, voltage=lambda: (volts, "test"))
+        with mock.patch.object(battery.time, "monotonic", lambda: next(ticks)), mock.patch.object(battery.time, "sleep"):
+            return battery.measure(fake, step)
+
+    def test_engine_must_be_as_asked(self):
+        self.assertIn("is running", self.measure("off", 800, 12.6)["problem"])
+        for step in ("idle", "load"):
+            self.assertIn("isn't running", self.measure(step, 0, 14.0)["problem"])
+        self.assertEqual(self.measure("idle", 800, 14.0)["result"], "Good")
+        self.assertIn("check for yourself", self.measure("idle", None, 14.0)["meaning"])
+
+    def test_no_voltage_is_never_good(self):
+        self.assertIn("does not mean the battery is fine", self.measure("off", 0, None)["problem"])
+
+    def test_adapter_voltage_when_the_car_gives_none(self):
+        car = fake_car()
+        car._obd.supports = lambda cmd: False
+        for lines, expected in ((["12.3V"], 12.3), (["12.3"], 12.3), (["?"], None), ([], None)):
+            car._send = lambda raw: lines
+            self.assertEqual(car.voltage()[0], expected)
+
+
 class Vins(unittest.TestCase):
     def test_describe(self):
         self.assertIn("Dacia, Romania", vin.describe("UU1TESTCAR0000001"))
@@ -332,6 +366,13 @@ class Window(unittest.TestCase):
         self.assertEqual(window.menu[window.codes]["text"], "Engine fault codes (3)")
         self.assertEqual(window.menu[window.test_results]["text"], "Self-test results (1)")
         self.run_until(window, lambda: window.cluster.values.get("Engine speed"))
+        for step, volts, result in (("off", 12.2, "Check"), ("idle", 14.1, "Good"), ("load", 13.6, "Good")):
+            window.battery_table.selection_set(step)
+            window.measure_battery()
+            self.run_until(window, lambda: step in window.battery)
+            self.assertAlmostEqual(window.battery[step]["volts"], volts, delta=0.1)
+            self.assertEqual(window.battery[step]["result"], result)
+        self.assertIn("Engine off: 12.2 V, Check", app.report_text(window.info, {}, volts=window.battery))
         for number in range(len(window.menu)):
             window.page.set(number)
             window.show_page()
@@ -340,6 +381,18 @@ class Window(unittest.TestCase):
         self.run_until(window, lambda: not window.worker)
         self.assertEqual(set(window.cluster.values.values()), {None})  # no old reading left looking live
         self.assertFalse(window.welcome.winfo_manager())  # the codes stay readable
+
+        window.try_simulator()  # the same car again: starting an engine can cut the connection
+        self.run_until(window, lambda: window.info is not None)
+        self.assertEqual(set(window.battery), {"off", "idle", "load"})
+        window.battery_vin = "ANOTHER CAR"
+        window.toggle()
+        self.run_until(window, lambda: not window.worker)
+        window.try_simulator()
+        self.run_until(window, lambda: window.info is not None)
+        self.assertEqual(window.battery, {})
+        window.toggle()
+        self.run_until(window, lambda: not window.worker)
 
         window.port.set("/dev/cu.nothing")
         window.toggle()

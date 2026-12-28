@@ -36,8 +36,20 @@ MODULES = {
 SETTINGS = re.compile(r"AT(E[01]|H1|L0|SP\w|TP\w|AT[012]|ST\w\w|FCSH\w{3}|FCSD\w+|FCSM[01])")
 
 
+scene = "idle"  # what the battery test asked for: "off", "idle" or "load"
+VOLTS = {"off": 12.2, "idle": 14.1, "load": 13.6}  # the battery is only partly charged
+
+
 def sensors(seconds):
     """{sensor number: bytes} at this moment. Every half minute or so, someone presses the accelerator."""
+    now = running(seconds)
+    if scene == "off":  # nothing turns, burns or flows
+        now |= {0x04: b"\0", 0x0B: b"\x64", 0x0C: b"\0\0", 0x10: b"\0\0", 0x23: b"\0\0", 0x43: b"\0\0",
+                0x62: b"\x7D", 0x6D: b"\x03" + bytes(10)}
+    return now
+
+
+def running(seconds):
     def percent(value):
         return bytes([round(value * 2.55)])
 
@@ -64,7 +76,7 @@ def sensors(seconds):
         0x24: mix + word(8192 * 2.6), 0x2C: percent(5 * press), 0x2D: b"\x80", 0x2E: percent(8),
         0x2F: percent(62), 0x30: b"\x09", 0x31: word(214), 0x32: b"\x00\x00", 0x33: b"\x64",
         0x34: mix + word(256 * (128 + 0.1 * ripple)), 0x3C: word(10 * (40 + 420 + 60 * warm)),
-        0x3E: word(10 * (40 + 390 + 50 * warm)), 0x42: word(1000 * (14.1 + 0.05 * ripple)),
+        0x3E: word(10 * (40 + 390 + 50 * warm)), 0x42: word(1000 * (VOLTS[scene] + 0.05 * ripple)),
         0x43: word(2.55 * (20 + 40 * press)), 0x44: b"\x80\x00", 0x45: percent(4 + 22 * press),
         0x47: percent(15 + 22 * press), 0x4C: percent(4 + 22 * press), 0x4D: word(47), 0x4E: word(265),
         0x51: b"\x01", 0x61: b"\xA5", 0x62: b"\x9B", 0x63: b"\x00\xFA",
@@ -133,7 +145,7 @@ class Adapter:
             self.reset()
             return ["ELM327 v1.5"]
         if command == "ATRV":
-            return ["14.1V"]
+            return [f"{VOLTS[scene]}V"]
         if command == "ATDPN":
             return ["A6"]
         if found := re.fullmatch(r"ATSH(\w{3})", command):

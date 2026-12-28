@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from serial.tools import list_ports
 
+import battery
 import brand_live
 import demo
 import look
@@ -138,7 +139,12 @@ def explanations(info, modules):
     return found.values()
 
 
-def report_text(info, live, modules=None, tests=None, brand=None):
+def battery_rows(results):
+    return [(name, *((f"{found['volts']:.1f} V", found["result"], f"{found['time']:%H:%M}") if found else ("—", "Not measured", "")))
+            for name, found in ((name, results.get(step)) for step, (name, _) in battery.STEPS.items())]
+
+
+def report_text(info, live, modules=None, tests=None, brand=None, volts=None):
     light = {True: "ON", False: "off", None: "unknown"}[info["light"]]
     lines = ["CarScanner report"]
     if info["simulated"]:
@@ -163,6 +169,12 @@ def report_text(info, live, modules=None, tests=None, brand=None):
     lines += [f"  {name}: {shown(name, value)}" for name, value in live.items() if value is not None]
     if EXTRA_SIGNALS.keys() & live.keys():
         lines.append("  " + brand_live.CREDIT)
+    lines += ["", "Battery and charging (general limits for 12-volt cars, not from this car's maker)"]
+    for step, (name, _) in battery.STEPS.items():
+        found = (volts or {}).get(step)
+        lines.append(f"  {name}: " + (
+            f"{found['volts']:.1f} V, {found['result']}. {found['meaning']} "
+            f"(Measured by the {found['source']}, {found['time']:%Y-%m-%d %H:%M})" if found else "not measured"))
     lines += ["", "ABS and airbag (Renault/Dacia)"]
     if modules is None:
         lines.append("  Not checked.")
@@ -194,6 +206,18 @@ class Worker(threading.Thread):
         self.port, self.use_kkl, self.out = port, use_kkl, out
         self.stop, self.rescan, self.modules = (threading.Event() for _ in range(3))
         self.watch = None  # the brand_live.Watch to keep reading, if any
+        self.battery = None  # the step of the battery test to measure now, if any
+
+    def measure_battery(self, car):
+        step = self.battery
+        try:
+            if self.port == SIMULATOR:
+                demo.scene = step  # it does what the step asks by itself
+            found = battery.measure(car, step, self.stop.is_set)
+        finally:
+            demo.scene = "idle"
+        self.battery = None
+        self.send("battery", (step, found))
 
     def send(self, kind, data=None):
         self.out.put((self, kind, data))
@@ -230,6 +254,8 @@ class Worker(threading.Thread):
                 if self.modules.is_set():
                     self.modules.clear()
                     self.send("modules", car.renault_modules())
+                if self.battery:
+                    self.measure_battery(car)
                 values = {}
                 for row in always + list(itertools.islice(turn, min(3, len(others)))):
                     if self.stop.is_set() or self.rescan.is_set() or self.modules.is_set():
@@ -262,6 +288,7 @@ class App(tk.Tk):
         self.title("CarScanner")
         self.messages = queue.Queue()
         self.worker = self.info = self.modules = self.tests = self.recording = None
+        self.battery, self.battery_vin = {}, None  # {step: result}, and the car they belong to
         self.brand = None  # (model and module, {row id: (name, value, check)}) for the report
         self.names = []
         self.live = {}
@@ -320,6 +347,7 @@ class App(tk.Tk):
             ("Monitor", 240), ("Test", 310), ("Value", 80), ("Limits", 115), ("Result", 125))
         self.more = self.add_table(
             "More sensors", "Everything else this car reports, updated while connected.", ("Sensor", 420), ("Now", 240))
+        self.add_battery_tab()
         self.add_brand_tab()
 
         self.record_status = ttk.Label(side, style="Muted.TLabel", wraplength=180)
@@ -412,6 +440,49 @@ class App(tk.Tk):
     def count(self, table, found):
         """Show in the menu how many problems a page has."""
         self.menu[table]["text"] = f"{table.title} ({found})" if found else table.title
+
+    def add_battery_tab(self):
+        self.battery_table = self.add_table(
+            "Battery and charging", "Three quick voltage checks for 12-volt cars. Choose a step, do what it says, then measure.",
+            ("Step", 300), ("Voltage", 100), ("Result", 140), ("Measured", 100))
+        page, body = self.battery_table.page, self.battery_table.body
+        self.battery_button = ttk.Button(
+            self.battery_table.head, style="Paper.TButton", text="Measure", command=self.measure_battery, state="disabled")
+        self.battery_button.pack(side="right")
+        self.battery_advice = ttk.Label(page, style="Paper.TLabel", wraplength=700, justify="left")
+        self.battery_advice.pack(side="bottom", anchor="w", pady=(10, 0), before=body)
+        self.battery_table.bind("<<TreeviewSelect>>", lambda _: self.explain_battery())
+        self.show_battery("off")
+
+    def show_battery(self, step):
+        self.battery_table.delete(*self.battery_table.get_children())
+        for key, row in zip(battery.STEPS, battery_rows(self.battery)):
+            self.battery_table.insert("", "end", iid=key, values=row, image=self.images.get(look.mark(row), ""))
+        self.count(self.battery_table, sum(found["result"] != battery.GOOD for found in self.battery.values()))
+        self.battery_table.selection_set(step)
+
+    def explain_battery(self):
+        for step in self.battery_table.selection():
+            found = self.battery.get(step)
+            self.battery_advice["text"] = f"What to do: {battery.STEPS[step][1]}" + (
+                f"\n\nResult: {found['meaning']}\nMeasured by the {found['source']}." if found else "")
+
+    def measure_battery(self):
+        chosen = self.battery_table.selection()
+        if self.worker and chosen:
+            self.battery_button["state"] = "disabled"
+            self.battery_advice["text"] = "Measuring for a few seconds. Don't change anything in the car…"
+            self.worker.battery = chosen[0]
+
+    def on_battery(self, data):
+        step, found = data
+        self.battery_button["state"] = "normal"
+        if "problem" in found:
+            self.battery_advice["text"] = found["problem"]
+            return
+        self.battery[step] = {**found, "time": datetime.now()}
+        self.battery_vin = self.info["vin"]
+        self.show_battery(step)
 
     def add_brand_tab(self):
         self.brand_table = self.add_table(
@@ -577,6 +648,7 @@ class App(tk.Tk):
             self.fill(table, [])
             self.count(table, 0)
         self.record_status["text"] = ""
+        self.battery_table.delete(*self.battery_table.get_children())
         self.cluster.missing.clear()
         self.cluster.tell(car="", light=None)
         for name in self.cluster.readings:
@@ -665,6 +737,13 @@ class App(tk.Tk):
 
     def on_info(self, info):
         self.info = info
+        # Starting the engine can cut the connection, so keep the results if this is surely the same car.
+        if not self.battery_table.get_children():
+            if not info["vin"] or info["vin"] != self.battery_vin:
+                self.battery = {}
+            self.show_battery(next((s for s in battery.STEPS if s not in self.battery), "off"))
+        if not self.worker.battery:
+            self.battery_button["state"] = "normal"
         about = vin.describe(info["vin"])
         self.cluster.tell(status="Connected. Reading only.", light=info["light"],
                           car="\n".join(filter(None, (
@@ -709,7 +788,9 @@ class App(tk.Tk):
         self.connect_button.configure(text="Connect", state="normal")
         if self.recording:
             self.stop_recording()
-        self.scan_button["state"] = self.modules_button["state"] = self.record_button["state"] = "disabled"
+        for button in (self.scan_button, self.modules_button, self.record_button, self.battery_button):
+            button["state"] = "disabled"
+        self.explain_battery()
         self.fill(self.module_codes, module_rows(self.modules) if self.modules else [])
         self.say(error or "Disconnected.")
         if not self.info:  # nothing was read, so say what to do instead of showing empty tables
@@ -726,7 +807,7 @@ class App(tk.Tk):
         try:
             brand = self.brand and (self.brand[0], self.brand[1].values())
             Path(path).write_text(
-                report_text(self.info, self.live, self.modules, self.tests, brand), encoding="utf-8")
+                report_text(self.info, self.live, self.modules, self.tests, brand, self.battery), encoding="utf-8")
         except OSError as e:
             messagebox.showerror("Could not save the report", str(e))
 

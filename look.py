@@ -43,6 +43,7 @@ MARKS = {
     "OUTSIDE LIMITS": RED, "Present now": RED,
     "NOT finished": AMBER, "NOT READ": AMBER, "Stored, not present now": AMBER, "Pending": AMBER, "Failed earlier": AMBER,
     "Finished": GREEN, "Within limits": GREEN, "No codes": GREEN,
+    "Good": GREEN, "Check": AMBER, "TOO LOW": RED, "TOO HIGH": RED,
 }
 
 

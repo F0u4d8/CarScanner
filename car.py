@@ -110,7 +110,7 @@ ALLOWED = frozenset(
               *(ask for _, _, ask in MONITORS), *PAGES]
 ) | {row["ask"].encode() for row in EXTRA}
 MODULE_READS = frozenset(renault.READS) | brand_live.READS  # ELM327 only
-ADAPTER_COMMANDS = renault.ADAPTER_COMMANDS | brand_live.ADAPTER_COMMANDS
+ADAPTER_COMMANDS = renault.ADAPTER_COMMANDS | brand_live.ADAPTER_COMMANDS | {b"ATRV"}  # ATRV: voltage at the plug
 MIN_GAP = 0.05  # seconds between requests; raise it if a car or adapter struggles
 MAX_FAILURES = 5  # unanswered requests in a row before we give up
 
@@ -348,6 +348,18 @@ class Car:
         """One live value as a number, or None."""
         answers = self._ask(cmd)
         return self._number(cmd, answers[0]) if answers else None
+
+    def engine_speed(self):
+        return self.read(C.RPM) if self._obd.supports(C.RPM) else None
+
+    def voltage(self):
+        """(volts or None, who measured it)"""
+        if self._obd.supports(C.CONTROL_MODULE_VOLTAGE):
+            return self.read(C.CONTROL_MODULE_VOLTAGE), "engine computer"
+        if isinstance(self._obd, kkl.KLine):  # just a wire: it can't measure
+            return None, "engine computer"
+        found = re.search(r"(\d+\.\d+)\s*V?", " ".join(self._send(b"ATRV")))
+        return float(found[1]) if found else None, "adapter, which can be a few tenths of a volt off"
 
     def renault_modules(self):
         """[(module, codes, note)] for ABS and airbag. codes is None if they weren't read."""
