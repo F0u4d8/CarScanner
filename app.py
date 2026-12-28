@@ -147,6 +147,7 @@ def report_text(info, live, modules=None, tests=None, brand=None):
         f"Codes read: {info['time']:%Y-%m-%d %H:%M:%S}",
         f"VIN: {info['vin'] or 'not available'}",
         f"What the VIN suggests: {vin.describe(info['vin']) or 'nothing'} (years are unreliable for European cars)",
+        f"Engine: {info['engine'] or 'not reported'}",
         f"Protocol: {info['protocol']}",
         f"Engine warning light: {light}",
         "", "Stored codes", *("  " + t for t in codes_text(info["stored"])),
@@ -222,7 +223,7 @@ class Worker(threading.Thread):
                         "stored": car.stored_codes(), "pending": car.pending_codes(),
                         "permanent": car.permanent_codes(),
                         "light": light, "readiness": readiness,
-                        "freeze": car.freeze_frame(), "vin": car.vin(),
+                        "freeze": car.freeze_frame(), "vin": car.vin(), "engine": car.engine(),
                         "protocol": car.protocol, "time": datetime.now(),
                         "simulated": self.port == SIMULATOR})
                     self.send("tests", car.self_tests())
@@ -666,7 +667,8 @@ class App(tk.Tk):
         self.info = info
         about = vin.describe(info["vin"])
         self.cluster.tell(status="Connected. Reading only.", light=info["light"],
-                          car=f"VIN {info['vin'] or 'not available'}{chr(10) + about if about else ''}")
+                          car="\n".join(filter(None, (
+                              info["engine"] or "Fuel not reported", f"VIN {info['vin'] or 'not available'}", about))))
         self.fill(self.readiness, readiness_rows(info["readiness"]))
         self.fill(self.freeze, freeze_rows(info["freeze"]))
         self.fill(self.codes, [])

@@ -65,6 +65,18 @@ class Decoding(unittest.TestCase):
         for raw in ALLOWED:
             self.assertIn(raw[:2], {b"01", b"02", b"03", b"06", b"07", b"09", b"0A", b"17", b"19"}, raw)
 
+    def test_engine_type(self):
+        fuel = next(r for r in EXTRA if r["ask"] == "0151")
+        for replies, asked, expected in (
+                (["415101"], True, "Petrol engine"), (["415104"], True, "Diesel engine"),
+                (["415111"], True, "Hybrid vehicle using petrol engine for propulsion"),
+                (["415100", "4101814F4240"], True, "Diesel engine"),  # fuel "not available", so ask the self-tests
+                (["4101814F4240"], False, "Diesel engine"), (["410100071110"], False, "Petrol or gas engine"),
+                ([""], False, None)):
+            car = fake_car(*replies)
+            car.extra = [(plain_command("0151"), fuel["signals"])] if asked else []
+            self.assertEqual(car.engine(), expected, replies)
+
     def test_every_sensor_value(self):
         """Expected values worked out by hand from the SAE J1979 formulas."""
         expected = {
@@ -534,6 +546,7 @@ class Simulated(unittest.TestCase):
     def test_reads_car(self):
         self.assertEqual([c for c, _ in self.car.stored_codes()], ["P0133", "P0301"])
         self.assertEqual([c for c, _ in self.car.pending_codes()], ["P0420"])
+        self.assertEqual(self.car.engine(), "Petrol engine")
         light, tests = self.car.status()
         self.assertTrue(light)
         self.assertEqual([name for name, done in tests if not done], ["Catalyst"])

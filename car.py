@@ -277,6 +277,21 @@ class Car:
                  and t.available and not (diesel and t.name is None)]
         return status.MIL, [(READINESS_NAMES.get(t.name, t.name), t.complete) for t in tests]
 
+    def engine(self):
+        """Fuel and engine type in words, or None if the car doesn't say."""
+        for command, signals in self.extra:
+            if command.command == b"0151":
+                fuel = self.read_extra(command, signals)[signals[0]["name"]]
+                if fuel:
+                    fuel = fuel.replace("Gasoline/petrol", "Petrol").replace("gasoline/petrol", "petrol").replace("gasoline", "petrol")
+                    return f"{fuel} engine" if fuel in ("Petrol", "Diesel") else fuel
+        answers = self._ask(C.STATUS, optional=True) if self._obd.supports(C.STATUS) else []
+        if not answers:
+            return None
+        # Only says which kind of self-tests the engine has. LPG and gas engines count as petrol here.
+        diesel = C.STATUS.decode(answers[:1]).ignition_type == "compression"
+        return "Diesel engine" if diesel else "Petrol or gas engine"
+
     def freeze_frame(self):
         """Readings saved when a fault was set: {"code": (code, text), "values": [...]}.
 
