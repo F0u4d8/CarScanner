@@ -362,22 +362,21 @@ class Car:
         return float(found[1]) if found else None, "adapter, which can be a few tenths of a volt off"
 
     def renault_modules(self):
-        """[(module, codes, note)] for ABS and airbag. codes is None if they weren't read."""
-        problem = self._module_problem()
-        if problem:
-            return [(name, None, f"{problem} {renault.NOT_CLEAR}") for name, _, _ in renault.MODULES]
-
-        results = []
-        with self._restoring():
-            for name, request_id, reply_id in renault.MODULES:
+        """Gives (module, codes, note) for each module in turn. codes is None if they weren't read."""
+        problem = None
+        for name, request_id, reply_id in renault.MODULES:
+            problem = problem or self._module_problem()  # every time: a scan takes long enough to drive off
+            if problem:
+                yield name, None, f"{problem} {renault.NOT_CLEAR}"
+                continue
+            with self._restoring():
                 if all(self._adapter(c) for c in renault.setup(request_id, reply_id)):
                     codes, note = renault.read_module(self._send, reply_id, time.sleep)
                 else:
                     codes, note = None, f"This adapter can't reach the module. {renault.NOT_CLEAR}"
                 if self._obd.status() == OBDStatus.NOT_CONNECTED:
                     raise CarError("The adapter was disconnected.")
-                results.append((name, codes, note))
-        return results
+            yield name, codes, note
 
     def _module_problem(self, moving_ok=False):
         """Why the modules must not be asked right now, or None."""

@@ -36,9 +36,9 @@ To read a car once and save a report without the window: `CarScanner.exe --repor
 
 ## Limits
 
-- ABS and airbag codes: Renault and Dacia only, on 11-bit 500 kbit/s CAN. Modules that need a
-  diagnostic session opened first will refuse, because the app only sends reads.
-- Fault codes: no gearbox, body or other systems.
+- Fault codes from modules other than the engine: 20 common ones on Renault and Dacia only, on 11-bit
+  500 kbit/s CAN with an ELM327 adapter. Modules that need a diagnostic session opened first will refuse,
+  because the app only sends reads. Rare modules, and those on 29-bit addresses, are not scanned.
 - Extra standard sensors: only those the car says it has. Few cars have more than a small part of them.
 - Live data by make: 14 makes on 11-bit 500 kbit/s CAN, ELM327 adapters only. Many readings are untested,
   and some models have few. Modules other than the engine (7E0) are only asked while the car stands still.

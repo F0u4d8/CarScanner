@@ -15,6 +15,7 @@ import battery
 import brand_live
 import demo
 import look
+import renault
 import vin
 from car import EXTRA_SIGNALS, LIVE, SENSORS, Car, CarError
 from graph import GraphWindow
@@ -80,9 +81,19 @@ def freeze_rows(freeze):
 
 
 def module_rows(modules):
+    """Faults first, then the modules that answered, then what needs a look, then the rest."""
+    def place(module):
+        name, codes, note = module
+        quiet = note.startswith((renault.SILENT, renault.WAITING)) and name not in renault.EXPECTED
+        return not codes, codes is None, quiet
+
     rows = []
-    for name, codes, note in modules:
-        if codes is None:
+    for name, codes, note in sorted(modules, key=place):
+        if codes is None and note.startswith(renault.WAITING):
+            rows.append((name, "—", renault.WAITING, note))
+        elif codes is None and note.startswith(renault.SILENT) and name not in renault.EXPECTED:
+            rows.append((name, "—", renault.SILENT, f"This car may not have it. {renault.NOT_CLEAR}"))
+        elif codes is None:
             rows.append((name, "—", "NOT READ", note))
         elif not codes:
             rows.append((name, "—", "No codes", "The module answered and lists no codes."))
@@ -135,6 +146,8 @@ def explanations(info, modules):
             found[code] = details(code)
     for _, codes, _ in modules or []:
         for code, status, _ in codes or []:
+            if code[:5] in found:  # P0301-00 when the engine already gave P0301
+                continue
             found.setdefault(code, details(code, certain=not status.startswith(LISTED)))
     return found.values()
 
@@ -175,7 +188,7 @@ def report_text(info, live, modules=None, tests=None, brand=None, volts=None):
         lines.append(f"  {name}: " + (
             f"{found['volts']:.1f} V, {found['result']}. {found['meaning']} "
             f"(Measured by the {found['source']}, {found['time']:%Y-%m-%d %H:%M})" if found else "not measured"))
-    lines += ["", "ABS and airbag (Renault/Dacia)"]
+    lines += ["", "Other modules (Renault/Dacia)"]
     if modules is None:
         lines.append("  Not checked.")
     else:
@@ -194,7 +207,7 @@ def report_text(info, live, modules=None, tests=None, brand=None, volts=None):
         for note in notes:
             lines += ["  " + line for line in note.split("\n")] + [""]
         lines.pop()
-    lines += ["", "Gearbox, body and other systems were not checked for fault codes."]
+    lines += ["", "Modules not listed here were not checked for fault codes."]
     return "\n".join(lines) + "\n"
 
 
@@ -253,7 +266,11 @@ class Worker(threading.Thread):
                     self.send("tests", car.self_tests())
                 if self.modules.is_set():
                     self.modules.clear()
-                    self.send("modules", car.renault_modules())
+                    for result in car.renault_modules():
+                        self.send("module", result)
+                        if self.stop.is_set():
+                            break
+                    self.send("scanned")
                 if self.battery:
                     self.measure_battery(car)
                 values = {}
@@ -328,12 +345,12 @@ class App(tk.Tk):
             "Engine fault codes", "Faults the engine computer has saved. Choose one to see what it can mean.",
             ("Type", 110), ("Code", 90), ("Meaning", 480))
         self.module_codes = self.add_table(
-            "ABS and airbag", "Faults saved by these two modules. Renault and Dacia only.",
-            ("Module", 90), ("Code", 100), ("Status", 180), ("Meaning", 380))
+            "Other modules", "Faults saved by ABS, airbag, dashboard and others. Renault and Dacia only.",
+            ("Module", 170), ("Code", 90), ("Status", 170), ("Meaning", 320))
         self.details = {}
         self.add_details(self.codes)
         self.modules_button = ttk.Button(
-            self.module_codes.head, style="Paper.TButton", text="Read ABS and airbag codes", command=self.read_modules, state="disabled")
+            self.module_codes.head, style="Paper.TButton", text="Scan modules", command=self.read_modules, state="disabled")
         self.modules_button.pack(side="right")
         self.add_details(self.module_codes)
         self.freeze = self.add_table(
@@ -597,6 +614,8 @@ class App(tk.Tk):
 
     def explain(self, table):
         text = "Click a code to see its common causes and symptoms." if table.get_children() else ""
+        if table.selection() and "Status" in table["columns"]:
+            text = "{0}: {2}\n{3}".format(*table.item(table.selection()[0], "values"))  # the row may be cut off
         for row in table.selection():
             code = str(table.set(row, "Code"))
             if code[:1] in "PCBU" and code[1:2].isdigit():
@@ -662,13 +681,21 @@ class App(tk.Tk):
         if not self.confirm_make("Renault") or not self.worker:  # it may have disconnected while the question was open
             return
         self.modules_button["state"] = "disabled"
-        self.fill(self.module_codes, [("—", "", "Reading…", "")])
+        self.modules = [(name, None, f"{renault.WAITING}. {renault.NOT_CLEAR}") for name, _, _ in renault.MODULES]
+        self.show_modules()
         self.worker.modules.set()
 
-    def on_modules(self, modules):
-        self.modules = modules
-        self.fill(self.module_codes, module_rows(modules))
-        self.count(self.module_codes, sum(len(codes or []) for _, codes, _ in modules))
+    def show_modules(self):
+        self.fill(self.module_codes, module_rows(self.modules))
+        self.count(self.module_codes, sum(len(codes or []) for _, codes, _ in self.modules))
+        left = sum(note.startswith(renault.WAITING) for _, _, note in self.modules)
+        self.modules_button["text"] = f"Scanning, {left} left…" if left and self.worker else "Scan modules"
+
+    def on_module(self, result):
+        self.modules = [result if old[0] == result[0] else old for old in self.modules]
+        self.show_modules()
+
+    def on_scanned(self, _):
         self.modules_button["state"] = "normal"
 
     def pump(self):
@@ -791,7 +818,8 @@ class App(tk.Tk):
         for button in (self.scan_button, self.modules_button, self.record_button, self.battery_button):
             button["state"] = "disabled"
         self.explain_battery()
-        self.fill(self.module_codes, module_rows(self.modules) if self.modules else [])
+        if self.modules:
+            self.show_modules()
         self.say(error or "Disconnected.")
         if not self.info:  # nothing was read, so say what to do instead of showing empty tables
             self.problem["text"] = error or ""

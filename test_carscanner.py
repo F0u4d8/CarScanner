@@ -366,6 +366,10 @@ class Window(unittest.TestCase):
         self.assertEqual(window.menu[window.codes]["text"], "Engine fault codes (3)")
         self.assertEqual(window.menu[window.test_results]["text"], "Self-test results (1)")
         self.run_until(window, lambda: window.cluster.values.get("Engine speed"))
+        window.read_modules()
+        self.assertIn("20 left", window.modules_button["text"])
+        self.run_until(window, lambda: str(window.modules_button["state"]) == "normal")
+        self.assertEqual(window.menu[window.module_codes]["text"], "Other modules (6)")
         for step, volts, result in (("off", 12.2, "Check"), ("idle", 14.1, "Good"), ("load", 13.6, "Good")):
             window.battery_table.selection_set(step)
             window.measure_battery()
@@ -481,6 +485,30 @@ class RenaultModules(unittest.TestCase):
             car._obd.protocol_id = lambda: "6"
             car._send = lambda raw: self.fail("must not send")
             self.assertTrue(all(codes is None for _, codes, _ in car.renault_modules()))
+
+    def test_driving_off_ends_the_scan(self):
+        car, speeds = fake_car(), iter([None, None, "The car is moving."])
+        car._module_problem = lambda: next(speeds)
+        car._send = lambda raw: ["OK"] if raw.startswith(b"AT") else ["NO DATA"]
+        notes = [note for _, _, note in car.renault_modules()]
+        self.assertEqual([n.startswith(renault.SILENT) for n in notes[:3]], [True, True, False])
+        self.assertTrue(all(n.startswith("The car is moving.") for n in notes[2:]))
+
+    def test_addresses(self):
+        for column in range(3):
+            self.assertEqual(len({m[column] for m in renault.MODULES}), len(renault.MODULES))
+        for make in ("Renault", "Dacia"):  # OBDb must agree about who answers
+            for model in brand_live.models(make):
+                for row in brand_live.requests(make, model):
+                    self.assertIn((row["tx"], row["rx"]), [m[1:] for m in renault.MODULES])
+
+    def test_silence_is_never_shown_as_fine(self):
+        silent, waiting = (f"{word}. {renault.NOT_CLEAR}" for word in (renault.SILENT, renault.WAITING))
+        rows = app.module_rows([("Climate", None, silent), ("ABS", None, silent), ("Charger", None, waiting),
+                                ("Dashboard", [], ""), ("Airbag", [("B1001", "Present now", "")], "")])
+        self.assertEqual([(r[0], r[2], look.mark(r)) for r in rows], [
+            ("Airbag", "Present now", look.RED), ("Dashboard", "No codes", look.GREEN),
+            ("ABS", "NOT READ", look.AMBER), ("Climate", "No answer", None), ("Charger", "Not scanned", None)])
 
     def test_vin(self):
         self.assertTrue(renault.looks_renault("UU1TESTCAR0000001"))
@@ -652,9 +680,11 @@ class Simulated(unittest.TestCase):
             "Intake pressure": 38, "Engine speed": 1726, "Vehicle speed": 50, "Fuel level": 50.2})
 
     def test_renault_modules_then_engine_still_works(self):
-        abs_, airbag = self.car.renault_modules()
-        self.assertEqual([c[0] for c in abs_[1]], ["C0035-13", "C0040-12"])
-        self.assertEqual([c[0] for c in airbag[1]], ["B1001"])
+        found = {name: codes and [c[0] for c in codes] for name, codes, _ in self.car.renault_modules()}
+        self.assertEqual(list(found), [m[0] for m in renault.MODULES])
+        self.assertEqual({name: codes for name, codes in found.items() if codes is not None}, {
+            "Engine, maker's codes": ["P0301-00", "P0133-00"], "ABS": ["C0035-13", "C0040-12"], "Airbag": ["B1001"],
+            "Dashboard": ["U0100-87"], "Body computer": []})
         self.test_reads_car()
         self.test_freeze_frame()
 
@@ -684,7 +714,10 @@ class BuiltIn(Simulated):
         other = Car(address)
         self.addCleanup(other.close)
         for ask in ("stored_codes", "pending_codes", "permanent_codes", "vin", "status", "freeze_frame", "renault_modules"):
-            self.assertEqual(getattr(self.car, ask)(), getattr(other, ask)(), ask)
+            mine, theirs = getattr(self.car, ask)(), getattr(other, ask)()
+            if ask == "renault_modules":  # it gives them one by one
+                mine, theirs = list(mine), list(theirs)
+            self.assertEqual(mine, theirs, ask)
         for rows in ("live", "more", "extra"):
             self.assertEqual([r[0] for r in getattr(self.car, rows)], [r[0] for r in getattr(other, rows)], rows)
         self.assertEqual({r[0] for r in self.car.self_tests()}, {r[0] for r in other.self_tests()})

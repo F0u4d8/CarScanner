@@ -26,10 +26,13 @@ SELF_TESTS = {
 
 # Requests to one module: address asked, address that answers, {request: answer}.
 MODULES = {
-    "7E0": ("7E8", {"222001": "6220010DF2", "222002": "6220020D48", "222003": "6220030000", "222005": "6220050578"}),
+    "7E0": ("7E8", {"1902AF": "5902AF0301002F0133002F", "222001": "6220010DF2", "222002": "6220020D48", "222003": "6220030000", "222005": "6220050578"}),
     "740": ("760", {"1902AF": "5902AF403513" "2F40401228", "22012F": "62012F7E",
                     **{f"224B0{i}": f"624B0{i}0000" for i in range(5)}}),
     "752": ("772", {"1902AF": "7F1911", "17FF00": "570190014F"}),  # an older airbag module
+    "743": ("763", {"1902AF": "5902AFC1008728"}),  # the dashboard lost contact with the engine computer once
+    "745": ("765", {"1902AF": "5902AF"}),  # a body computer without faults
+    "744": ("764", {"1902AF": "7F1911", "17FF00": "7F1722"}),  # climate that refuses
     "713": ("77D", {"221800": "6218000000", "221801": "6218010000"}),  # a Volkswagen's ABS
 }
 

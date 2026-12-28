@@ -34,8 +34,13 @@ def module_reply(address, request, line):
             "Response": "".join(obd_message.ST(part) for part in line.split("|"))}
 
 
-# A newer ABS module (two codes) and an older airbag module (one code).
+# A newer ABS module (two codes) and an older airbag module (one code). The others are as in demo.py.
 MODULES = {
+    "ENGINE": module_reply("7E0", "1902AF", "7E8 10 0B 59 02 AF 03 01 00|7E8 21 2F 01 33 00 2F 00 00"),
+    "DASHBOARD": module_reply("743", "1902AF", "763 07 59 02 AF C1 00 87 28"),
+    "BODY": module_reply("745", "1902AF", "765 03 59 02 AF"),
+    "CLIMATE_NEW": module_reply("744", "1902AF", "764 03 7F 19 11"),
+    "CLIMATE_OLD": module_reply("744", "17FF00", "764 03 7F 17 22"),
     "ABS": module_reply("740", "1902AF", "760 10 0B 59 02 AF 40 35 13|760 21 2F 40 40 12 28 00 00"),
     "AIRBAG_NEW": module_reply("752", "1902AF", "772 03 7F 19 11"),
     "AIRBAG_OLD": module_reply("752", "17FF00", "772 05 57 01 90 01 4F"),

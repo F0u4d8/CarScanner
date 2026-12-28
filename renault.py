@@ -1,10 +1,21 @@
-"""Read-only fault codes from Renault/Dacia ABS and airbag modules (11-bit CAN, 500 kbit/s).
+"""Read-only fault codes from Renault/Dacia modules (11-bit CAN, 500 kbit/s).
 
 Module addresses are the ones used by the open-source tools ddt4all and pyren.
 """
 import meanings
 
-MODULES = [("ABS", "740", "760"), ("Airbag", "752", "772")]  # name, request id, reply id
+# Name, request id, reply id. ddt4all has the same ones for every Renault and Dacia it knows.
+MODULES = [
+    ("Engine, maker's codes", "7E0", "7E8"), ("Automatic gearbox", "7E1", "7E9"),
+    ("ABS", "740", "760"), ("Airbag", "752", "772"), ("Power steering", "742", "762"),
+    ("Parking brake", "755", "775"), ("Dashboard", "743", "763"), ("Body computer", "745", "765"),
+    ("Fuse and relay box", "74D", "76D"), ("Climate", "744", "764"), ("Tyre pressure", "758", "778"),
+    ("Parking sensors", "74E", "76E"), ("Keyless entry", "750", "770"), ("Headlamps", "751", "771"),
+    ("4WD", "748", "768"), ("Radio and navigation", "747", "767"), ("Telematics", "7CA", "7DA"),
+    ("Electric drive or AdBlue", "7E4", "7EC"), ("Traction battery", "79B", "7BB"), ("Charger", "792", "793"),
+]
+EXPECTED = ("Engine, maker's codes", "ABS", "Airbag")  # nearly every car has these, so silence is worth a warning
+SILENT, WAITING = "No answer", "Not scanned"
 # Read fault codes: UDS on newer modules, KWP2000 on older ones. Neither changes anything.
 LISTED = "Listed"  # how codes from the older kind of module are marked
 READS = (b"1902AF", b"17FF00")
@@ -112,7 +123,7 @@ def decode(message):
 
 def read_module(send, reply_id, wait):
     """(codes, note). codes is None when they could not be read, and note says why."""
-    note = f"No answer. {NOT_CLEAR}"
+    note = f"{SILENT}. {NOT_CLEAR}"
     for request in READS:
         for _ in range(3):
             messages, damaged = assemble(send(request), reply_id)
