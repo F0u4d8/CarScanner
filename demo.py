@@ -49,6 +49,8 @@ def sensors(seconds):
     warm = 1 - math.exp(-seconds / 120)
     trim = bytes([round(128 + 4 * math.sin(seconds * 0.9))])
     mix = word(32768 * (1 + 0.02 * ripple))  # lambda
+    target = 600 + 1200 * press  # fuel rail, in steps of 10 kPa: 60 bar when idling, 180 when pressed
+    rail = word(target * 0.97 + 5 * ripple)
     return {
         0x01: bytes.fromhex("8207A101"),  # warning light on, two codes, catalyst test not finished
         0x03: b"\x02\x00",
@@ -58,7 +60,7 @@ def sensors(seconds):
         0x0E: bytes([round(2 * (64 + 10 + 14 * press + ripple))]), 0x0F: bytes([round(40 + 24 + 3 * warm)]),
         0x10: word(100 * (2.8 + 16 * press + 0.1 * ripple)), 0x11: percent(14 + 22 * press),
         0x13: b"\x03", 0x15: bytes([round(200 * (0.62 + 0.05 * ripple)), 0xFF]), 0x1C: b"\x06",
-        0x1F: word(300 + seconds), 0x21: word(38),
+        0x1F: word(300 + seconds), 0x21: word(38), 0x23: rail,
         0x24: mix + word(8192 * 2.6), 0x2C: percent(5 * press), 0x2D: b"\x80", 0x2E: percent(8),
         0x2F: percent(62), 0x30: b"\x09", 0x31: word(214), 0x32: b"\x00\x00", 0x33: b"\x64",
         0x34: mix + word(256 * (128 + 0.1 * ripple)), 0x3C: word(10 * (40 + 420 + 60 * warm)),
@@ -66,6 +68,7 @@ def sensors(seconds):
         0x43: word(2.55 * (20 + 40 * press)), 0x44: b"\x80\x00", 0x45: percent(4 + 22 * press),
         0x47: percent(15 + 22 * press), 0x4C: percent(4 + 22 * press), 0x4D: word(47), 0x4E: word(265),
         0x51: b"\x01", 0x61: b"\xA5", 0x62: b"\x9B", 0x63: b"\x00\xFA",
+        0x6D: b"\x03" + word(target) + rail + bytes(6),  # one fuel rail, no temperature
         0x70: bytes.fromhex("0312C012800000000000"),  # one turbo
         0x78: bytes.fromhex("010F3C000000000000"),  # one probe in the exhaust
         0xA6: bytes.fromhex("0012D687"),

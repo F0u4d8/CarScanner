@@ -25,7 +25,7 @@ import renault
 import selftest
 import simulator
 import vin
-from car import ALLOWED, EXTRA, LIVE, MAX_FAILURES, SENSORS, Car, CarError
+from car import ALLOWED, EXTRA, EXTRA_SIGNALS, LIVE, MAX_FAILURES, MORE, SENSORS, Car, CarError, plain_command
 
 
 def fake_car(*replies):
@@ -72,7 +72,7 @@ class Decoding(unittest.TestCase):
             "0108": ("88", 6.25), "0109": ("78", -6.25), "010A": ("64", 300), "010B": ("26", 38),
             "010C": ("1AF8", 1726), "010D": ("32", 50), "010E": ("94", 10), "010F": ("44", 28),
             "0110": ("181F", 61.75), "0111": ("33", 20), "0114": ("5AFF", 0.45), "0115": ("5AFF", 0.45),
-            "011F": ("0075", 117), "0121": ("0032", 50), "0123": ("1A0E", 66700), "012C": ("80", 50.2),
+            "011F": ("0075", 117), "0121": ("0032", 50), "0123": ("1A0E", 667), "012C": ("80", 50.2),
             "012F": ("80", 50.2), "0130": ("05", 5), "0131": ("0032", 50), "0133": ("61", 97),
             "013C": ("1194", 410), "0142": ("394B", 14.667), "0146": ("43", 27), "0149": ("33", 20),
             "015C": ("82", 90), "015E": ("0064", 5),
@@ -187,6 +187,34 @@ class ExtraSensors(unittest.TestCase):
                 ("0170", "Boost pressure sensor A", "0312C0128000000000", 148),
                 ("0178", "Exhaust gas temperature bank 1, sensor 1", "010F3C000000000000", 350)):
             self.assertAlmostEqual(brand_live.decode(self.signal(ask, name), bytes.fromhex(data)), expected, 1, name)
+
+    def test_rail_pressure_is_in_bar(self):
+        for ask, name, data, expected in (
+                ("0122", "Fuel rail pressure (relative to manifold vacuum)", "1000", 3.2),
+                ("0159", "Fuel rail pressure (absolute)", "0BB8", 300),
+                ("016D", "Fuel rail pressure A, target", "030BB80AF0" + "00" * 6, 300),
+                ("016D", "Fuel rail pressure A, actual", "030BB80AF0" + "00" * 6, 280)):
+            signal = self.signal(ask, name)
+            value = brand_live.decode(signal, bytes.fromhex(data))
+            self.assertAlmostEqual(value, expected, 1, name)
+            self.assertTrue(brand_live.text(signal, value).endswith(" bar"))
+        for row in brand_live.STANDARD + brand_live._ROWS:
+            for s in row["signals"]:
+                self.assertFalse("rail" in s["name"].lower() and s.get("unit") == "kilopascal", s["name"])
+
+    def test_only_rail_pressure_is_read_every_time(self):
+        rows = [r for r in MORE if app.is_rail_pressure(r)] + [
+            r["ask"] for r in EXTRA if app.is_rail_pressure((None, r["signals"]))]
+        self.assertEqual([r if isinstance(r, str) else r[0] for r in rows],
+                         ["Fuel rail pressure", "0122", "0159", "016D", "01AB"])
+
+    def test_rail_gap_needs_both_pressures(self):
+        gap = "Fuel rail pressure A, actual minus target"
+        row = next(r for r in EXTRA if r["ask"] == "016D")
+        for data, expected in (("030BB80AF0", -20), ("030AF00BB8", 20), ("030BB8", None), ("", None)):
+            car = fake_car("416D" + data if data else "")
+            values = car.read_extra(plain_command("016D"), row["signals"][:2] + [EXTRA_SIGNALS[gap]])
+            self.assertEqual(values[gap] if expected is None else round(values[gap], 3), expected, data)
 
     def test_formulas_fit_their_own_limits(self):
         """Catches typing mistakes in the data, such as the one fixed in build_brands.py."""
@@ -523,7 +551,12 @@ class Simulated(unittest.TestCase):
                 "Actual engine torque": 30, "Engine reference torque": 250, "Boost pressure sensor A": 148,
                 "Exhaust gas temperature bank 1, sensor 1": 350, "Odometer": 123456.7}.items():
             self.assertAlmostEqual(found[name], expected, 1, name)
+        actual, target = found["Fuel rail pressure A, actual"], found["Fuel rail pressure A, target"]
+        self.assertTrue(50 < actual < target < 200)
+        self.assertAlmostEqual(found["Fuel rail pressure A, actual minus target"], actual - target)
         # The car says it doesn't have these, so they must not appear as zero.
+        self.assertNotIn("Fuel rail pressure B, actual minus target", found)
+        self.assertNotIn("Fuel rail temperature A", found)
         self.assertNotIn("Boost pressure sensor B", found)
         self.assertNotIn("Exhaust gas temperature bank 1, sensor 2", found)
 

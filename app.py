@@ -58,6 +58,12 @@ def shown(name, value):
     return number(value, UNITS[name])
 
 
+def is_rail_pressure(row):
+    """row is one of car.more, or one of car.extra, which can hold several readings."""
+    names = [s["name"] for s in row[1]] if isinstance(row[1], list) else [row[0]]
+    return any("rail pressure" in name.lower() for name in names)
+
+
 def cell(value):
     return "" if value is None else value if isinstance(value, str) else round(value, 3)
 
@@ -202,8 +208,11 @@ class Worker(threading.Thread):
             self.send("connected", [row[0] for row in car.live + car.more] + [
                 s["name"] for _, signals in car.extra for s in signals])
             self.rescan.set()
-            # The main readings every time, the others three at a time so the gauges stay quick.
+            # The main readings and fuel rail pressure every time, because it changes with the accelerator.
+            # The others three at a time, so the gauges stay quick.
             others = car.more + car.extra
+            always = car.live + [row for row in others if is_rail_pressure(row)]
+            others = [row for row in others if row not in always]
             turn = itertools.cycle(others)
             while not self.stop.is_set():
                 if self.rescan.is_set():
@@ -221,7 +230,7 @@ class Worker(threading.Thread):
                     self.modules.clear()
                     self.send("modules", car.renault_modules())
                 values = {}
-                for row in car.live + list(itertools.islice(turn, min(3, len(others)))):
+                for row in always + list(itertools.islice(turn, min(3, len(others)))):
                     if self.stop.is_set() or self.rescan.is_set() or self.modules.is_set():
                         break
                     got = car.read_extra(*row) if isinstance(row[1], list) else {row[0]: car.read(row[1])}

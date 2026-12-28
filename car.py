@@ -36,7 +36,7 @@ MORE = [
     ("Intake pressure", C.INTAKE_PRESSURE, "kPa"),
     ("Barometric pressure", C.BAROMETRIC_PRESSURE, "kPa"),
     ("Fuel pressure", C.FUEL_PRESSURE, "kPa"),
-    ("Fuel rail pressure", C.FUEL_RAIL_PRESSURE_DIRECT, "kPa"),
+    ("Fuel rail pressure", C.FUEL_RAIL_PRESSURE_DIRECT, "bar"),
     ("Fuel rate", C.FUEL_RATE, "L/h"),
     ("Timing advance", C.TIMING_ADVANCE, "°"),
     ("Short fuel trim, bank 2", C.SHORT_FUEL_TRIM_2, "%"),
@@ -56,7 +56,8 @@ SENSORS = [row[:3] for row in LIVE] + MORE
 EXTRA = [row for row in brand_live.STANDARD if int(row["ask"][2:], 16) not in {c[1].pid for c in SENSORS}]
 
 
-EXTRA_SIGNALS = {s["name"]: s for row in EXTRA for s in row["signals"]}
+EXTRA_SIGNALS = {s["name"]: s for row in EXTRA for s in row["signals"]} | {
+    name: {"name": name, "unit": "bars"} for name in brand_live.GAPS}
 
 
 def plain_command(request):
@@ -151,6 +152,11 @@ class Car:
                 # Some answers start with bits that say which of their readings are real.
                 real = [s for s in row["signals"] if answers and (
                     "flag" not in s or brand_live.bits(answers[0].data[2:], s["flag"], 1))]
+                names = [s["name"] for s in real]
+                for gap, (actual, target) in brand_live.GAPS.items():
+                    if actual in names and target in names:
+                        real.insert(names.index(actual) + 1, EXTRA_SIGNALS[gap])
+                        names.insert(names.index(actual) + 1, gap)
                 if real:
                     found.append((command, real))
         return found
@@ -158,7 +164,13 @@ class Car:
     def read_extra(self, command, signals):
         """{reading: number, word or None}"""
         answers = self._ask(command, optional=True)
-        return {s["name"]: brand_live.decode(s, answers[0].data[2:]) if answers else None for s in signals}
+        values = {s["name"]: brand_live.decode(s, answers[0].data[2:]) if answers and "len" in s else None
+                  for s in signals}
+        for gap in values.keys() & brand_live.GAPS.keys():
+            actual, target = (values[name] for name in brand_live.GAPS[gap])
+            if None not in (actual, target):
+                values[gap] = actual - target
+        return values
 
     def _connect_elm(self, port):
         # fast=False: the speed-up tricks confuse many cheap adapters
@@ -304,7 +316,9 @@ class Car:
     @staticmethod
     def _number(cmd, message):
         value = cmd.decode([message])
-        return None if value is None else float(value.magnitude)
+        if value is None:
+            return None
+        return float(value.magnitude) / (100 if cmd is C.FUEL_RAIL_PRESSURE_DIRECT else 1)  # kPa to bar
 
     def vin(self):
         # Not response.value: python-OBD strips 0, 1 and 2 from the ends of the VIN.

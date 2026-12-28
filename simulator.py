@@ -112,17 +112,20 @@ def main(port, kkl=False):
     replies["010D"] = reply("010D", "41 0D 00")  # parked
     replies["0902"] = module_reply(  # made-up Dacia VIN: UU1TESTCAR0000001
         "7E0", "0902", "7E8 10 14 49 02 01 55 55 31|7E8 21 54 45 53 54 43 41 52|7E8 22 30 30 30 30 30 30 31")
-    # Extra sensors: torque, boost pressure (one turbo) and exhaust temperature (one probe), odometer.
+    replies["0120"] = reply("0120", "41 20 B0 1F F0 15")
+    replies["0123"] = reply("0123", "41 23 02 44")  # fuel rail: 58 bar
+    # Extra sensors: fuel rail (58 bar, target 60), torque, boost pressure (one turbo) and exhaust temperature (one probe), odometer.
     for request, line in {
-        "0160": "7E8 06 41 60 E0 01 01 01", "0161": "7E8 03 41 61 A5", "0162": "7E8 03 41 62 9B",
+        "0160": "7E8 06 41 60 E0 09 01 01", "0161": "7E8 03 41 61 A5", "0162": "7E8 03 41 62 9B",
         "0163": "7E8 04 41 63 00 FA", "01A0": "7E8 06 41 A0 04 00 00 00", "01A6": "7E8 06 41 A6 00 12 D6 87",
+        "016D": "7E8 10 0D 41 6D 03 02 58 02|7E8 21 44 00 00 00 00 00 00",
         "0170": "7E8 10 0C 41 70 03 12 C0 12|7E8 21 80 00 00 00 00 00",
         "0178": "7E8 10 0B 41 78 01 0F 3C 00|7E8 21 00 00 00 00 00 00",
     }.items():
         replies[request] = module_reply("7E0", request, line)
     # The simulator's own versions of these would win otherwise.
     for section in obd_message.ObdMessage.values():
-        for key in [k for k, v in section.items() if v.get("Request", "").startswith(("^010D", "^0902", "^0160", "^01A0", "^01A6"))]:
+        for key in [k for k, v in section.items() if v.get("Request", "").startswith(("^010D", "^0120", "^0123", "^0902", "^0160", "^01A0", "^01A6"))]:
             del section[key]
     obd_message.ObdMessage["car"].update(replies)
     obd_message.ObdMessage["car"].update(MODULES)

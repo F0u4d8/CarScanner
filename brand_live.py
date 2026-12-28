@@ -70,9 +70,33 @@ UNITS = {
 WORDS = {"offon": ("Off", "On"), "noyes": ("No", "Yes"), "onoff": ("On", "Off"), "yesno": ("Yes", "No")}
 
 
+# OBDb's names on the left. Sensor 6D gives both pressures at the same moment, so they can be compared.
+PLAIN = {
+    "Fuel pressure relative to manifold vacuum": "Fuel rail pressure (relative to manifold vacuum)",
+    **{old.format(x): new.format(x) for x in "AB" for old, new in (
+        ("Commanded Fuel Rail Pressure {}", "Fuel rail pressure {}, target"),
+        ("Fuel Rail Pressure {}", "Fuel rail pressure {}, actual"),
+        ("Fuel Rail Temperature {}", "Fuel rail temperature {}"))},
+}
+GAPS = {f"Fuel rail pressure {x}, actual minus target": (
+    f"Fuel rail pressure {x}, actual", f"Fuel rail pressure {x}, target") for x in "AB"}
+
+
+def _in_bar(signal):
+    """Mechanics read rail pressure in bar. OBDb mostly has it in kPa."""
+    signal["name"] = PLAIN.get(signal["name"], signal["name"])
+    if signal.get("unit") == "kilopascal" and "rail" in signal["name"].lower():
+        signal["div"] = signal.get("div", 1) * 100
+        signal |= {"unit": "bars"} | {k: signal[k] / 100 for k in ("add", "min", "max", "nullmin", "nullmax") if k in signal}
+
+
 @lru_cache(maxsize=1)
 def _data():
-    return json.loads(gzip.decompress(Path(__file__).with_name("brand_live.json.gz").read_bytes()))
+    data = json.loads(gzip.decompress(Path(__file__).with_name("brand_live.json.gz").read_bytes()))
+    for row in data["standard"] + data["rows"]:
+        for signal in row["signals"]:
+            _in_bar(signal)
+    return data
 
 
 def makes():
