@@ -14,6 +14,7 @@ from serial.tools import list_ports
 import battery
 import brand_live
 import demo
+import injectors
 import look
 import renault
 import vin
@@ -182,6 +183,9 @@ def report_text(info, live, modules=None, tests=None, brand=None, volts=None):
     lines += [f"  {name}: {shown(name, value)}" for name, value in live.items() if value is not None]
     if EXTRA_SIGNALS.keys() & live.keys():
         lines.append("  " + brand_live.CREDIT)
+    lines += ["", "Injectors (clues from codes and misfires, not proof)"]
+    for cylinder, result, evidence in injectors.check(info, tests, modules, [row[:2] for row in brand[1]] if brand else ()):
+        lines += [f"  {cylinder}: {result}. {evidence}", f"    {injectors.advice(result, info['engine'])}"]
     lines += ["", "Battery and charging (general limits for 12-volt cars, not from this car's maker)"]
     for step, (name, _) in battery.STEPS.items():
         found = (volts or {}).get(step)
@@ -364,6 +368,7 @@ class App(tk.Tk):
             ("Monitor", 240), ("Test", 310), ("Value", 80), ("Limits", 115), ("Result", 125))
         self.more = self.add_table(
             "More sensors", "Everything else this car reports, updated while connected.", ("Sensor", 420), ("Now", 240))
+        self.add_injector_tab()
         self.add_battery_tab()
         self.add_brand_tab()
 
@@ -413,6 +418,7 @@ class App(tk.Tk):
         self.cluster.tell(status=text)
 
     def show_page(self):
+        self.show_injectors()  # "Live data by make" may have added clues
         for number, (table, _) in enumerate(self.menu.items()):
             if number == self.page.get():
                 table.page.pack(fill="both", expand=True)
@@ -457,6 +463,32 @@ class App(tk.Tk):
     def count(self, table, found):
         """Show in the menu how many problems a page has."""
         self.menu[table]["text"] = f"{table.title} ({found})" if found else table.title
+
+    def add_injector_tab(self):
+        self.injector_table = self.add_table(
+            "Injectors", "Which cylinder to look at first, from fault codes and misfires. Clues, not proof.",
+            ("Cylinder", 130), ("Result", 180), ("Evidence", 440))
+        self.injector_advice = ttk.Label(self.injector_table.page, style="Paper.TLabel", wraplength=700, justify="left")
+        self.injector_advice.pack(side="bottom", anchor="w", pady=(10, 0), before=self.injector_table.body)
+        self.injector_table.bind("<<TreeviewSelect>>", lambda _: self.explain_injector())
+
+    def show_injectors(self):
+        if not self.info:
+            return
+        table, chosen = self.injector_table, self.injector_table.selection()
+        table.delete(*table.get_children())
+        rows = injectors.check(self.info, self.tests, self.modules, [r[:2] for r in self.brand[1].values()] if self.brand else ())
+        for row in rows:
+            table.insert("", "end", iid=row[0], values=row, image=self.images.get(look.mark(row), ""))
+        marked = [row[0] for row in rows if look.mark(row)]
+        self.count(table, len(marked))
+        kept = [row for row in chosen if table.exists(row)]
+        table.selection_set(kept or marked[:1] or rows[0][0])
+
+    def explain_injector(self):
+        for row in self.injector_table.selection():
+            _, result, evidence = self.injector_table.item(row, "values")
+            self.injector_advice["text"] = f"{row}: {evidence}.\n\n{injectors.advice(result, self.info and self.info['engine'])}"
 
     def add_battery_tab(self):
         self.battery_table = self.add_table(
@@ -663,10 +695,10 @@ class App(tk.Tk):
 
     def clear(self):
         for table in (self.codes, self.module_codes, self.readiness,
-                      self.test_results, self.freeze, self.more, self.brand_table):
+                      self.test_results, self.freeze, self.more, self.brand_table, self.injector_table):
             self.fill(table, [])
             self.count(table, 0)
-        self.record_status["text"] = ""
+        self.record_status["text"] = self.injector_advice["text"] = ""
         self.battery_table.delete(*self.battery_table.get_children())
         self.cluster.missing.clear()
         self.cluster.tell(car="", light=None)
@@ -688,6 +720,7 @@ class App(tk.Tk):
     def show_modules(self):
         self.fill(self.module_codes, module_rows(self.modules))
         self.count(self.module_codes, sum(len(codes or []) for _, codes, _ in self.modules))
+        self.show_injectors()
         left = sum(note.startswith(renault.WAITING) for _, _, note in self.modules)
         self.modules_button["text"] = f"Scanning, {left} left…" if left and self.worker else "Scan modules"
 
@@ -708,6 +741,7 @@ class App(tk.Tk):
     def on_tests(self, tests):
         self.tests = tests
         self.fill(self.test_results, test_rows(tests))
+        self.show_injectors()
         self.count(self.test_results, sum(row[-1] == "OUTSIDE LIMITS" for row in tests or []))
 
     def toggle_recording(self):
@@ -789,6 +823,7 @@ class App(tk.Tk):
                 self.codes.insert("", "end", values=row, image=self.images.get(look.mark((*row, "")[:3]), ""))
         self.count(self.codes, len({code for kind in ("stored", "pending", "permanent") for code, _ in info[kind] or []}))
         self.explain(self.codes)
+        self.show_injectors()
         self.scan_button["state"] = self.save_button["state"] = "normal"
         if not self.worker.modules.is_set():
             self.modules_button["state"] = "normal"

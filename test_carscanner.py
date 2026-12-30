@@ -18,6 +18,7 @@ import app
 import battery
 import brand_live
 import demo
+import injectors
 import graph
 import kkl
 import look
@@ -274,6 +275,52 @@ class Battery(unittest.TestCase):
             self.assertEqual(car.voltage()[0], expected)
 
 
+class Injectors(unittest.TestCase):
+    def check(self, *stored, counts=(0, 0, 0, 0), **more):
+        info = {"stored": [(c, "") for c in stored], "pending": [], "permanent": None}
+        tests = [(f"Misfire Cylinder {n} Data", "Misfire counts for last/current driving cycles", str(c), "none", "No limit set")
+                 for n, c in enumerate(counts, 1)]
+        return {row[0]: row[1] for row in injectors.check(info, tests, **more)}
+
+    def test_code_numbers(self):
+        for cylinder, circuit, balance in ((1, {"P0201", "P0261", "P0262"}, "P0263"), (4, {"P0204", "P0270", "P0271"}, "P0272"),
+                                           (12, {"P0212", "P0294", "P0295"}, "P0296")):
+            self.assertEqual((injectors.circuit_codes(cylinder), injectors.balance_code(cylinder)), (circuit, balance))
+            for code in circuit | {balance}:
+                self.assertIn(f"Cylinder {cylinder} ", meanings.title(code))
+        for code in injectors.SHARED:
+            self.assertIsNotNone(meanings.lookup(code), code)
+
+    def test_results(self):
+        quiet = {f"Cylinder {n}": "Nothing found" for n in range(1, 5)}
+        self.assertEqual(self.check(), quiet)
+        self.assertEqual(self.check("P0203", "P0303"), quiet | {"Cylinder 3": "Electrical fault"})
+        self.assertEqual(self.check("P0266"), quiet | {"Cylinder 2": "Uneven fuel or power"})
+        self.assertEqual(self.check(counts=(0, 3, 0, 42)), quiet | {"Cylinder 2": "A few misfires", "Cylinder 4": "Misfiring"})
+        self.assertEqual(self.check("P0087")["All cylinders"], "Check")
+        self.assertEqual(self.check(modules=[("Engine, maker's codes", [("P0204-13", "", "")], "")])["Cylinder 4"], "Electrical fault")
+
+    def test_silence_is_never_good_news(self):
+        info = {"stored": None, "pending": None, "permanent": None}
+        self.assertEqual([row[1] for row in injectors.check(info)], ["Not known"])
+        self.assertEqual(self.check("P0301", counts=()), {"Cylinder 1": "Misfiring"})
+        rows = [("Misfire Cylinder 1 Data", "—", "—", "—", "NOT READ: no answer")]
+        self.assertEqual([row[1] for row in injectors.check(info | {"stored": []}, rows)], ["Not known"])
+        self.assertIsNone(look.mark(("Cylinder 1", "Nothing found", "")))
+
+    def test_advice_fits_the_engine(self):
+        self.assertIn("leak-off", injectors.advice("Misfiring", "Diesel engine"))
+        self.assertNotIn("leak-off", injectors.advice("Misfiring", "Petrol engine"))
+        self.assertIn("On diesel", injectors.advice("Misfiring", None))
+
+    def test_readings_by_make(self):
+        info = {"stored": [], "pending": [], "permanent": []}
+        tests = [("Misfire Cylinder 1 Data", "Misfire counts for last/current driving cycles", "0", "none", "")]
+        rows = injectors.check(info, tests, readings=[("Injection quantity deviation, cylinder 1", "1.2"), ("Fuel, cylinder 12", "9")])
+        self.assertIn("deviation, cylinder 1: 1.2", rows[0][2])
+        self.assertNotIn("cylinder 12", rows[0][2])
+
+
 class Vins(unittest.TestCase):
     def test_describe(self):
         self.assertIn("Dacia, Romania", vin.describe("UU1TESTCAR0000001"))
@@ -366,6 +413,9 @@ class Window(unittest.TestCase):
         self.assertEqual(window.menu[window.codes]["text"], "Engine fault codes (3)")
         self.assertEqual(window.menu[window.test_results]["text"], "Self-test results (1)")
         self.run_until(window, lambda: window.cluster.values.get("Engine speed"))
+        self.assertEqual(window.menu[window.injector_table]["text"], "Injectors (1)")
+        self.assertEqual(window.injector_table.selection(), ("Cylinder 1",))
+        self.assertIn("42 misfires", window.injector_advice["text"])
         window.read_modules()
         self.assertIn("20 left", window.modules_button["text"])
         self.run_until(window, lambda: str(window.modules_button["state"]) == "normal")
