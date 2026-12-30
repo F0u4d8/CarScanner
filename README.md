@@ -20,6 +20,9 @@ Cable types: ELM327 compatible adapters (most cars), and KKL cables (K-line, mos
 **Open a graph…** shows a recording. `samples/` has a real 2017 drive in a Seat Leon to try it with.
 More of them: https://doi.org/10.35097/1130. The app only draws them; it doesn't look for faults in them.
 
+**Save connection log…** (on the Engine fault codes page, and after a failed connection) saves what the app asked and
+what the car answered, with the VIN hidden. Send it along when a car or adapter doesn't work.
+
 ## Download
 
 Get the Windows or Mac app from [Releases](https://github.com/F0u4d8/CarScanner/releases). It needs no Python.

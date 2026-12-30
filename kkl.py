@@ -3,12 +3,14 @@
 The cable has no adapter chip, so the wake-up, timing and checksums happen here.
 Offers the few methods of obd.OBD that car.py uses.
 """
+import logging
 import time
 from types import SimpleNamespace
 
 import serial
 from obd import OBDStatus
 
+logger = logging.getLogger("obd.kkl")  # same place and wording as python-OBD, for connection_log
 ADDRESS, TESTER = 0x33, 0xF1  # "any engine computer", and us
 START = b"\x81"  # start communication: KWP2000 needs it before it answers anything
 BYTE_GAP = 0.005  # between the bytes we send; the standard allows 5 to 20 ms
@@ -160,6 +162,7 @@ class KLine:
     # --- waking the car ---
 
     def _connect(self):
+        logger.info("waking the car: fast start, then slow start")
         if not self._fast_start() and not self._slow_start():
             raise KklError("The cable works, but the car isn't answering. Is the ignition on? "
                            "Newer cars don't use KKL: try an ELM327 type.")
@@ -193,8 +196,10 @@ class KLine:
         deadline = time.monotonic() + 0.5
         while self._port.read(1) != b"\x55":
             if time.monotonic() > deadline:
+                logger.info("slow start: no answer")
                 return False
         keys = self._read_exactly(2)
+        logger.info("slow start: key bytes %s", keys.hex(" ") or "missing")
         if len(keys) < 2:
             return False
         time.sleep(0.03)
@@ -232,21 +237,27 @@ class KLine:
         message = header + request
         message += bytes([sum(message) & 0xFF])
         for _ in range(tries):
+            logger.debug("write: %r", request.hex().upper().encode())
             self._port.reset_input_buffer()
             for byte in message:
                 self._port.write(bytes([byte]))
                 time.sleep(BYTE_GAP)
             # K-line is one wire, so we hear ourselves. If not, there's no K-line there.
-            if self._read_exactly(len(message)) != message:
+            echo = self._read_exactly(len(message))
+            if echo != message:
                 self._last = time.monotonic()
+                logger.debug("our own bytes didn't come back, so the next line is what did")
+                logger.debug("read: %r", echo.hex(" ").upper().encode())
                 if request == START:
                     raise KklError("No KKL cable answered there. Is it a KKL type, plugged into the car, "
                                    "with the ignition on?")
                 continue
             data = self._read_until_quiet(FIRST_BYTE)
+            logger.debug("read: %r", data.hex(" ").upper().encode())
             messages = split(data, kwp)
             while messages and messages[-1][1][:1] == b"\x7F" and messages[-1][1][2:3] == b"\x78":
                 data = self._read_until_quiet(BUSY)
+                logger.debug("read: %r", data.hex(" ").upper().encode())
                 messages = split(data, kwp)
             self._last = time.monotonic()
             if messages is not None:

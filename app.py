@@ -5,6 +5,7 @@ import queue
 import sys
 import threading
 import tkinter as tk
+import traceback
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -13,6 +14,7 @@ from serial.tools import list_ports
 
 import battery
 import brand_live
+import connection_log
 import demo
 import injectors
 import look
@@ -242,6 +244,8 @@ class Worker(threading.Thread):
     def run(self):
         car = None
         error = None
+        connection_log.start(f"{datetime.now():%Y-%m-%d %H:%M}, {KKL if self.use_kkl else ELM}, {self.port}" + (
+            ", not real results" if self.port == SIMULATOR else ""))
         try:
             port = self.port
             if port == SIMULATOR:
@@ -295,11 +299,14 @@ class Worker(threading.Thread):
             error = str(e)
         except Exception as e:  # show it rather than leave a silent dead window
             error = f"Unexpected problem: {e!r}"
+            connection_log.note("Where: " + ", ".join(
+                f"{Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(e.__traceback__)))
         finally:
             try:
                 if car:
                     car.close()
             finally:
+                connection_log.note(f"Closed: {error or 'no problem'}")
                 self.send("closed", error)
 
 
@@ -352,6 +359,9 @@ class App(tk.Tk):
             "Other modules", "Faults saved by ABS, airbag, dashboard and others. Renault and Dacia only.",
             ("Module", 170), ("Code", 90), ("Status", 170), ("Meaning", 320))
         self.details = {}
+        self.log_button = ttk.Button(
+            self.codes.head, style="Paper.TButton", text="Save connection log…", command=self.save_log, state="disabled")
+        self.log_button.pack(side="right")
         self.add_details(self.codes)
         self.modules_button = ttk.Button(
             self.module_codes.head, style="Paper.TButton", text="Scan modules", command=self.read_modules, state="disabled")
@@ -399,6 +409,8 @@ class App(tk.Tk):
         ttk.Label(self.welcome, style="PaperMuted.TLabel", wraplength=640, text=(
             "CarScanner only reads. It can't clear codes or change settings.")).pack(anchor="w", pady=(14, 18))
         ttk.Button(self.welcome, style="Paper.TButton", text="Try the simulated car", command=self.try_simulator).pack(anchor="w")
+        self.welcome_log_button = ttk.Button(  # shown after a failed try, when it's most needed
+            self.welcome, style="Paper.TButton", text="Save connection log…", command=self.save_log)
         self.show_welcome(True)
 
     def show_welcome(self, shown):
@@ -687,6 +699,7 @@ class App(tk.Tk):
         self.save_button["state"] = "disabled"
         self.port["state"] = self.cable["state"] = "disabled"
         self.connect_button["text"] = "Disconnect"
+        self.log_button["state"] = "normal"
         self.problem["text"] = ""
         self.show_welcome(False)
         self.cluster.tell(status="Connecting… this can take up to a minute.", simulated=port == SIMULATOR)
@@ -859,6 +872,7 @@ class App(tk.Tk):
         if not self.info:  # nothing was read, so say what to do instead of showing empty tables
             self.problem["text"] = error or ""
             self.show_welcome(True)
+            self.welcome_log_button.pack(anchor="w", pady=(8, 0))
             if error:
                 self.say("Not connected.")
 
@@ -873,6 +887,15 @@ class App(tk.Tk):
                 report_text(self.info, self.live, self.modules, self.tests, brand, self.battery), encoding="utf-8")
         except OSError as e:
             messagebox.showerror("Could not save the report", str(e))
+
+    def save_log(self):
+        path = filedialog.asksaveasfilename(
+            defaultextension=".txt", initialfile=f"connection-log-{datetime.now():%Y%m%d-%H%M}.txt")
+        if path:
+            try:
+                Path(path).write_text(connection_log.text(self.info and self.info["vin"]), encoding="utf-8")
+            except OSError as e:
+                messagebox.showerror("Could not save the log", str(e))
 
     def quit_app(self):
         if self.worker:

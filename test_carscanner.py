@@ -18,6 +18,7 @@ import app
 import battery
 import brand_live
 import demo
+import connection_log
 import injectors
 import graph
 import kkl
@@ -321,6 +322,57 @@ class Injectors(unittest.TestCase):
         self.assertNotIn("cylinder 12", rows[0][2])
 
 
+class ConnectionLog(unittest.TestCase):
+    VIN = "UU1TESTCAR0000001"
+
+    def setUp(self):
+        connection_log.start("a test")
+
+    def say(self, *lines):
+        for kind, data in lines:
+            connection_log.logger.debug(f"{kind}: %r", data)
+
+    def assertHidden(self, text):
+        compact = "".join(text.split()).upper()
+        self.assertNotIn(self.VIN, text)
+        for i in range(len(self.VIN) - 2):
+            self.assertNotIn(self.VIN[i:i + 3].encode().hex().upper(), compact)
+
+    def test_other_answers_stay(self):
+        self.say(("write", b"03\r"), ("read", b"7E8 04 43 01 03 01\r\r>"), ("write", b"0902\r"), ("read", b"NO DATA\r\r>"))
+        text = connection_log.text()
+        for part in ("> 03\n", "< 7E8 04 43 01 03 01\n", "> 0902\n", "< NO DATA\n"):
+            self.assertIn(part, text)
+
+    def test_vin_is_hidden_before_it_is_known(self):
+        h = self.VIN.encode().hex(" ").upper().split()
+        can = f"7E8 10 14 49 02 01 {' '.join(h[:3])}\r7E8 21 {' '.join(h[3:10])}\r7E8 22 {' '.join(h[10:])}\r\r>"
+        old = "\r".join(f"48 6B 10 49 02 0{n} {' '.join((['00'] * 3 + h)[4 * n - 4:4 * n])} AA" for n in range(1, 6))
+        for answer in (can, can.replace(" ", ""), old, can.replace("7E8 22", "7E8 22 <DATA ERROR ")):
+            self.say(("write", b"0902\r"), ("read", answer.encode()))
+        connection_log.logger.debug("Padded message: %r", bytearray(b"I\\x02\\x01" + self.VIN.encode()))
+        self.assertHidden(connection_log.text())
+        self.assertIn("may contain the VIN", connection_log.text())
+
+    def test_a_late_vin_is_hidden_once_known(self):
+        h = self.VIN.encode().hex(" ").upper().split()
+        self.say(("write", b"010C\r"), ("read", f"7E8 21 {' '.join(h[3:10])}\r7E8 04 41 0C 1A F8\r>".encode()))
+        connection_log.note(f"found {self.VIN}")
+        self.assertHidden(connection_log.text(self.VIN))
+        self.assertIn("7E8 04 41 0C 1A F8", connection_log.text(self.VIN))
+
+    def test_long_logs_keep_the_start_and_the_end(self):
+        connection_log.note("the start")
+        for _ in range(connection_log.HEAD + connection_log.TAIL + 5):
+            connection_log.note("middle")
+        self.say(("write", b"0902\r"), ("read", b"7E8 21 55 55 31\r>"))
+        connection_log.note("the end")
+        text = connection_log.text()
+        for part in ("the start", "lines left out", "the end"):
+            self.assertIn(part, text)
+        self.assertNotIn("55 55 31", text)
+
+
 class Vins(unittest.TestCase):
     def test_describe(self):
         self.assertIn("Dacia, Romania", vin.describe("UU1TESTCAR0000001"))
@@ -416,6 +468,12 @@ class Window(unittest.TestCase):
         self.assertEqual(window.menu[window.injector_table]["text"], "Injectors (1)")
         self.assertEqual(window.injector_table.selection(), ("Cylinder 1",))
         self.assertIn("42 misfires", window.injector_advice["text"])
+        self.assertEqual(str(window.log_button["state"]), "normal")
+        log = connection_log.text()  # as if the VIN had not been read
+        self.assertIn("> 0902", log)
+        self.assertIn("not real results", log)
+        for text in (log, connection_log.text(window.info["vin"])):
+            ConnectionLog.assertHidden(ConnectionLog(), text)
         window.read_modules()
         self.assertIn("20 left", window.modules_button["text"])
         self.run_until(window, lambda: str(window.modules_button["state"]) == "normal")
@@ -452,6 +510,8 @@ class Window(unittest.TestCase):
         window.toggle()
         self.run_until(window, lambda: not window.worker)
         self.assertIn("No adapter answered", window.problem["text"])
+        self.assertTrue(window.welcome_log_button.winfo_manager())
+        self.assertIn("Closed: No adapter answered", connection_log.text())
         self.assertTrue(window.welcome.winfo_manager())
         self.assertFalse(window.cluster.simulated or window.codes.get_children())
 
@@ -877,7 +937,10 @@ class KklSimulated(unittest.TestCase):
     def check(self, car):
         self.assertEqual([c for c, _ in car.stored_codes()], ["P0133", "P0301"])
         self.assertEqual([c for c, _ in car.pending_codes()], ["P0420"])
+        connection_log.start("KKL")
         self.assertEqual(car.vin(), "UU1TESTCAR0000001")
+        ConnectionLog.assertHidden(ConnectionLog(), connection_log.text())
+        self.assertIn("> 0902", connection_log.text())
         light, tests = car.status()
         self.assertTrue(light)
         self.assertEqual([name for name, done in tests if not done], ["Catalyst"])
