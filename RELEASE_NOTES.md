@@ -5,10 +5,7 @@ Don't use it to decide whether brakes or airbags are safe.
 
 ## New in this version
 
-- **Module scan** for Renault and Dacia: fault codes from 20 modules, including ABS, airbag, gearbox, dashboard, body computer and climate. It needs an ELM327 adapter. Some modules refuse, and rare ones are not covered.
-- **Battery and charging test** for 12-volt cars: three guided voltage checks. The limits are general ones, so confirm a bad result with a multimeter.
-- **Fuel rail pressure** in bar, updated about every second, with the target and the difference if the car gives both.
-- **Fuel type** on the dashboard and in reports, if the car reports it.
+- **Injector check**: shows which cylinder to look at first, from fault codes and misfire counts, and what to test next on petrol or diesel. It gives clues, not proof: a misfire can also come from a spark plug, coil or low compression. Many diesels share too little to judge without a code.
 
 ## Download
 
