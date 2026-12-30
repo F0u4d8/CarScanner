@@ -5,7 +5,7 @@ Don't use it to decide whether brakes or airbags are safe.
 
 ## New in this version
 
-- **Injector check**: shows which cylinder to look at first, from fault codes and misfire counts, and what to test next on petrol or diesel. It gives clues, not proof: a misfire can also come from a spark plug, coil or low compression. Many diesels share too little to judge without a code.
+- **Connection log**: saves what the app asked and what the car or adapter answered, to help find out why a connection fails. Look for **Save connection log…** on the Engine fault codes page, or on the start page after a failed connection. The VIN is hidden. The log stays on your computer unless you share it.
 
 ## Download
 
